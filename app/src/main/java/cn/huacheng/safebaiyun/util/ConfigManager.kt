@@ -3,6 +3,17 @@ package cn.huacheng.safebaiyun.util
 import android.content.Context
 import android.content.SharedPreferences
 
+/**
+ * 一键开锁模式。
+ *
+ * - [POLLING]：默认模式，勾选的门禁一个挨着一个尝试（原逻辑，保持不变）。
+ * - [CONCURRENT]：并发模式，勾选的门禁同时发起开锁尝试（例如勾选两个，两个同时开）。
+ */
+enum class UnlockMode {
+    POLLING,
+    CONCURRENT
+}
+
 object ConfigManager {
 
     private lateinit var prefs: SharedPreferences
@@ -21,6 +32,7 @@ object ConfigManager {
     private const val KEY_UNLOCK_RECORD = "unlock_record"
     private const val KEY_THEME_MODE = "theme_mode"
     private const val KEY_AUTO_EXIT = "auto_exit"
+    private const val KEY_UNLOCK_MODE = "unlock_mode"
 
     // 默认值
     private const val DEFAULT_UNLOCK_TIMEOUT = 2000L
@@ -37,6 +49,7 @@ object ConfigManager {
     private const val DEFAULT_UNLOCK_RECORD = true
     private const val DEFAULT_THEME_MODE = 2   // 2 = 深色（ThemeMode.DARK.ordinal），保持历史行为
     private const val DEFAULT_AUTO_EXIT = false
+    private const val DEFAULT_UNLOCK_MODE = 0   // 0 = 轮询(UnlockMode.POLLING.ordinal)；1 = 并发
 
     fun init(context: Context) {
         prefs = context.getSharedPreferences("app_config", Context.MODE_PRIVATE)
@@ -111,6 +124,16 @@ object ConfigManager {
     fun setAutoExitEnabled(value: Boolean) = prefs.edit().putBoolean(KEY_AUTO_EXIT, value).apply()
     fun getDefaultAutoExitEnabled(): Boolean = DEFAULT_AUTO_EXIT
 
+    // ---------- 一键开锁模式（轮询 / 并发） ----------
+    fun getUnlockMode(): UnlockMode =
+        if (prefs.getInt(KEY_UNLOCK_MODE, DEFAULT_UNLOCK_MODE) == UnlockMode.CONCURRENT.ordinal)
+            UnlockMode.CONCURRENT
+        else
+            UnlockMode.POLLING
+
+    fun setUnlockMode(mode: UnlockMode) = prefs.edit().putInt(KEY_UNLOCK_MODE, mode.ordinal).apply()
+    fun getDefaultUnlockMode(): UnlockMode = UnlockMode.POLLING
+
     // ---------- 恢复默认 ----------
     fun resetToDefaults() {
         prefs.edit()
@@ -128,6 +151,7 @@ object ConfigManager {
             .putBoolean(KEY_UNLOCK_RECORD, DEFAULT_UNLOCK_RECORD)
             .putInt(KEY_THEME_MODE, DEFAULT_THEME_MODE)
             .putBoolean(KEY_AUTO_EXIT, DEFAULT_AUTO_EXIT)
+            .putInt(KEY_UNLOCK_MODE, DEFAULT_UNLOCK_MODE)
             .apply()
     }
 }

@@ -25,6 +25,7 @@ import cn.huacheng.safebaiyun.ShortcutActivity
 import cn.huacheng.safebaiyun.theme.*
 import cn.huacheng.safebaiyun.unlock.DataRepo
 import cn.huacheng.safebaiyun.util.ConfigManager
+import cn.huacheng.safebaiyun.util.UnlockMode
 import cn.huacheng.safebaiyun.util.ShortcutPin
 import cn.huacheng.safebaiyun.util.showToast
 
@@ -44,6 +45,7 @@ fun SettingsView(navController: NavController) {
     var unlockVibrationDuration by remember { mutableStateOf(ConfigManager.getUnlockVibrationDuration().toString()) }
     var unlockRecord by remember { mutableStateOf(ConfigManager.isUnlockRecordEnabled()) }
     var autoExit by remember { mutableStateOf(ConfigManager.isAutoExitEnabled()) }
+    var unlockMode by remember { mutableStateOf(ConfigManager.getUnlockMode()) }
     var hasChanges by remember { mutableStateOf(false) }
 
     Box(
@@ -82,6 +84,7 @@ fun SettingsView(navController: NavController) {
                         ConfigManager.setUnlockVibrationDuration(vibrationDuration)
                         ConfigManager.setUnlockRecordEnabled(unlockRecord)
                         ConfigManager.setAutoExitEnabled(autoExit)
+                        ConfigManager.setUnlockMode(unlockMode)
                         hasChanges = false
                         showToast("✅ 设置已保存，重启应用后生效")
                     } catch (e: NumberFormatException) {
@@ -103,6 +106,7 @@ fun SettingsView(navController: NavController) {
                     unlockVibrationDuration = ConfigManager.getDefaultUnlockVibrationDuration().toString()
                     unlockRecord = ConfigManager.getDefaultUnlockRecordEnabled()
                     autoExit = ConfigManager.getDefaultAutoExitEnabled()
+                    unlockMode = ConfigManager.getDefaultUnlockMode()
                     ThemeModeState.resetToDefault()
                     hasChanges = false
                     showToast("已恢复默认设置")
@@ -125,6 +129,14 @@ fun SettingsView(navController: NavController) {
                 ThemeModeCard(
                     current = ThemeModeState.mode,
                     onSelect = { ThemeModeState.select(it) }
+                )
+
+                UnlockModeCard(
+                    current = unlockMode,
+                    onSelect = {
+                        unlockMode = it
+                        hasChanges = true
+                    }
                 )
 
                 SettingsSwitchCard(
@@ -782,6 +794,119 @@ private fun ThemeModeCard(
 
 @Composable
 private fun ThemeModeOption(
+    icon: ImageVector,
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val containerColor = if (selected) ColorOSPrimary else MaterialTheme.colorScheme.surfaceVariant
+    val contentColor = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(containerColor)
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = contentColor,
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+            color = contentColor
+        )
+    }
+}
+
+/**
+ * 一键开锁模式选择卡片。
+ *
+ * 轮询：原有逻辑，勾选的门禁一个挨着一个尝试；
+ * 并发：勾选的门禁同时发起开锁尝试（如勾选两个则两个同时尝试）。
+ * 首页大按钮文案会随此模式在「一键轮询」/「一键并发」之间切换。
+ */
+@Composable
+private fun UnlockModeCard(
+    current: UnlockMode,
+    onSelect: (UnlockMode) -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(12.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(ColorOSPrimary.copy(alpha = 0.1f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Bolt,
+                        contentDescription = null,
+                        tint = ColorOSPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(10.dp))
+
+                Column {
+                    Text(
+                        text = "一键开锁模式",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "轮询：逐个尝试门禁；并发：勾选的门禁同时尝试开锁",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                UnlockModeOption(
+                    icon = Icons.Default.Repeat,
+                    label = "轮询",
+                    selected = current == UnlockMode.POLLING,
+                    onClick = { onSelect(UnlockMode.POLLING) },
+                    modifier = Modifier.weight(1f)
+                )
+                UnlockModeOption(
+                    icon = Icons.Default.Bolt,
+                    label = "并发",
+                    selected = current == UnlockMode.CONCURRENT,
+                    onClick = { onSelect(UnlockMode.CONCURRENT) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun UnlockModeOption(
     icon: ImageVector,
     label: String,
     selected: Boolean,

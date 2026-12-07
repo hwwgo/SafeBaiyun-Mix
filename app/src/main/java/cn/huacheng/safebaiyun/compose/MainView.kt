@@ -36,6 +36,7 @@ import cn.huacheng.safebaiyun.unlock.DataRepo
 import cn.huacheng.safebaiyun.unlock.DoorDevice
 import cn.huacheng.safebaiyun.unlock.UnlockRepo
 import cn.huacheng.safebaiyun.util.ConfigManager
+import cn.huacheng.safebaiyun.util.UnlockMode
 import cn.huacheng.safebaiyun.util.showToast
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -122,7 +123,90 @@ fun MainView(
         scanPermissionResult = result.values.all { it }
     }
 
+    /**
+     * 并发模式的一键开锁：所有勾选的门禁同时发起开锁尝试，
+     * 例如勾选两个门禁，这两个门禁会同时开始尝试开锁。
+     *
+     * 每个门禁的进度与结果写入 [unlockSteps]，由门禁卡片内联展示；
+     * 顶部大按钮展示整体进度与最终结果。轮询模式仍走 [runScanThenPolling]，逻辑不变。
+     */
+    suspend fun runConcurrentUnlock(selectedDoors: List<DoorDevice>) {
+        val startTime = System.currentTimeMillis()
+        val n = selectedDoors.size
+        try {
+            // ========== 阶段一：等待蓝牙开启 ==========
+            // 与轮询模式保持一致：蓝牙没开时先等待并展示「等待蓝牙开启...」，
+            // 不再直接静默返回（此前并发模式会立即失败且按钮不显示任何进度）。
+            val bluetoothAdapter = BluetoothAdapter.getDefaultAdapter()
+            if (bluetoothAdapter == null || !bluetoothAdapter.isEnabled) {
+                pollingState = PollingState.WAITING_BLUETOOTH
+                pollingCurrentIndex = 0
+                pollingTotal = 0
+                pollingProgress = "等待蓝牙开启..."
+            }
+
+            val bluetoothReady = waitForBluetoothWithin(ConfigManager.getPollWaitTime())
+            if (!bluetoothReady) {
+                pollingState = PollingState.IDLE
+                pollingProgress = "蓝牙未开启，并发开锁已跳过"
+                showToast("蓝牙未开启，并发开锁已跳过")
+                return
+            }
+
+            // ========== 阶段二：并发开锁 ==========
+            pollingState = PollingState.POLLING
+            pollingCurrentIndex = 0
+            pollingTotal = n
+            pollingProgress = "正在并发开锁 $n 个门禁..."
+
+            val result = UnlockRepo.unlockAllConcurrently(
+                doors = selectedDoors,
+                onDoorStart = { door ->
+                    withContext(Dispatchers.Main) {
+                        unlockSteps[door.id] = "正在并发开锁..."
+                    }
+                },
+                onDoorFinish = { door, success, resultText ->
+                    withContext(Dispatchers.Main) {
+                        unlockSteps[door.id] = if (success) "✅ $resultText" else "❌ $resultText"
+                    }
+                }
+            )
+
+            pollingState = PollingState.IDLE
+            if (result != null) {
+                val elapsed = System.currentTimeMillis() - startTime
+                pollingProgress = "✅ 已开启: ${result.name}"
+                scope.launch {
+                    showToast("✅ 已成功开门！")
+                    delay(1500)
+                    showToast("用时 ${elapsed}ms")
+                    exitAppIfEnabled()
+                }
+            } else {
+                pollingProgress = "❌ 未找到可开门禁"
+            }
+            doors.value = DataRepo.getDoors()
+
+            // 与其它开锁结果一致：短暂展示后清空各门禁的临时状态
+            scope.launch {
+                delay(ConfigManager.getResetDelay())
+                selectedDoors.forEach { unlockSteps.remove(it.id) }
+            }
+        } catch (e: CancellationException) {
+            pollingState = PollingState.IDLE
+            pollingProgress = "⏹ 已停止并发开锁"
+            throw e
+        }
+    }
+
     suspend fun runScanThenPolling(selectedDoors: List<DoorDevice>) {
+        // 并发模式：勾选的门禁全部同时发起开锁；轮询模式保持原有逻辑不变。
+        if (ConfigManager.getUnlockMode() == UnlockMode.CONCURRENT) {
+            runConcurrentUnlock(selectedDoors)
+            return
+        }
+
         try {
             val startTime = System.currentTimeMillis()
 
@@ -379,6 +463,8 @@ fun MainView(
         pollingFlowJob?.cancel()
         pollingFlowJob = scope.launch {
             try {
+                val autoLabel = if (ConfigManager.getUnlockMode() == UnlockMode.CONCURRENT)
+                    "自动并发开锁" else "自动轮询"
                 pollingState = PollingState.WAITING_BLUETOOTH
                 pollingCurrentIndex = 0
                 pollingTotal = 0
@@ -389,9 +475,9 @@ fun MainView(
 
                 if (!bluetoothReady) {
                     pollingState = PollingState.IDLE
-                    pollingProgress = "蓝牙未开启，自动轮询已跳过"
+                    pollingProgress = "蓝牙未开启，${autoLabel}已跳过"
                     autoPollExecuted = true
-                    showToast("蓝牙未开启，自动轮询已跳过")
+                    showToast("蓝牙未开启，${autoLabel}已跳过")
                     return@launch
                 }
 
@@ -407,9 +493,9 @@ fun MainView(
                     }
 
                     pollingState = PollingState.IDLE
-                    pollingProgress = "未授予蓝牙权限，自动轮询已跳过"
+                    pollingProgress = "未授予蓝牙权限，${autoLabel}已跳过"
                     autoPollExecuted = true
-                    showToast("未授予蓝牙权限，自动轮询已跳过")
+                    showToast("未授予蓝牙权限，${autoLabel}已跳过")
                     return@launch
                 }
 
@@ -443,6 +529,9 @@ fun MainView(
                         CompactPollButton(
                             doors = doors.value,
                             selectedCount = selectedCount,
+                            // 首页文案随设置切换：默认「一键轮询」，并发模式「一键并发」
+                            modeLabel = if (ConfigManager.getUnlockMode() == UnlockMode.CONCURRENT)
+                                "一键并发" else "一键轮询",
                             pollingState = pollingState,
                             pollingProgress = pollingProgress,
                             onPollStart = {
@@ -601,6 +690,7 @@ private fun CompactIconButton(
 private fun CompactPollButton(
     doors: List<DoorDevice>,
     selectedCount: Int,
+    modeLabel: String,
     pollingState: PollingState,
     pollingProgress: String,
     onPollStart: () -> Unit
@@ -655,7 +745,7 @@ private fun CompactPollButton(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "一键开锁 (${selectedCount}/${doors.size})",
+                    text = "$modeLabel (${selectedCount}/${doors.size})",
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = Color.White

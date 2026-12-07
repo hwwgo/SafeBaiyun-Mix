@@ -20,6 +20,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -436,6 +439,79 @@ object UnlockRepo {
             onComplete(result)
         }
         return pollJob!!
+    }
+
+    // ============================================================
+    //  一键并发开锁：所有勾选门禁同时尝试，任一成功即返回
+    // ============================================================
+
+    /**
+     * 并发尝试所有勾选门禁。
+     *
+     * 与 [pollAllDoors] 的「一个挨着一个问」不同，这里为每个门禁单独启动一个协程，
+     * 共用同一蓝牙适配器、各自建立 GATT 连接同时尝试开锁。
+     * 例如勾选两个门禁，这两个门禁会同时发起开锁尝试。
+     *
+     * @param onDoorStart  某个门禁开始尝试时回调
+     * @param onDoorFinish 某个门禁尝试结束时回调，携带成功与否及结果文案
+     * @return 第一个开锁成功的门禁；全部失败返回 null
+     */
+    suspend fun unlockAllConcurrently(
+        doors: List<DoorDevice>,
+        onDoorStart: suspend (door: DoorDevice) -> Unit = {},
+        onDoorFinish: suspend (door: DoorDevice, success: Boolean, resultText: String) -> Unit = { _, _, _ -> }
+    ): DoorDevice? = coroutineScope {
+        if (doors.isEmpty()) return@coroutineScope null
+
+        var adapter = requireAdapter()
+        if (adapter == null || !adapter.isEnabled) {
+            // 蓝牙未开时先等待（与 tryUnlock 的轮询兜底一致），避免并发模式静默失败
+            if (!waitForBluetooth(ConfigManager.getPollWaitTime())) return@coroutineScope null
+            adapter = requireAdapter()
+        }
+        if (adapter == null || !adapter.isEnabled) return@coroutineScope null
+        val activeAdapter = adapter
+
+        val validDoors = doors.filter { BluetoothAdapter.checkBluetoothAddress(it.mac) }
+        if (validDoors.isEmpty()) return@coroutineScope null
+
+        val unlockTimeout = ConfigManager.getUnlockTimeout()
+        log("开始并发开锁，共 ${validDoors.size} 个门禁，超时 ${unlockTimeout}ms")
+
+        val results = validDoors.map { door ->
+            async(Dispatchers.IO) {
+                onDoorStart(door)
+                val attemptStart = System.currentTimeMillis()
+                val outcome = withTimeoutOrNull(unlockTimeout) {
+                    GattUnlockEngine(
+                        activeAdapter, door.mac, door.key,
+                        onEvent = { msg -> log("${door.name}: $msg") }
+                    ).run(
+                        connectTimeoutMs = unlockTimeout,
+                        unlockTimeoutMs = unlockTimeout
+                    )
+                }
+                val success = outcome == ProbeOutcome.UNLOCKED
+                val elapsed = System.currentTimeMillis() - attemptStart
+                val resultText = when (outcome) {
+                    ProbeOutcome.UNLOCKED -> "开锁成功"
+                    null -> "开锁超时"
+                    ProbeOutcome.UNLOCK_FAILED -> "开锁失败"
+                    ProbeOutcome.NOT_CONNECTED -> "连接失败"
+                }
+                UnlockRecordManager.addRecord(
+                    doorName = door.name,
+                    success = success,
+                    durationMs = elapsed,
+                    result = resultText
+                )
+                if (success) vibrateOnUnlockSuccess()
+                onDoorFinish(door, success, resultText)
+                door to success
+            }
+        }.awaitAll()
+
+        results.firstOrNull { it.second }?.first
     }
 
     // ============================================================
