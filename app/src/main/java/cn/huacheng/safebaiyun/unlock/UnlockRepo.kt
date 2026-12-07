@@ -452,24 +452,37 @@ object UnlockRepo {
      * 共用同一蓝牙适配器、各自建立 GATT 连接同时尝试开锁。
      * 例如勾选两个门禁，这两个门禁会同时发起开锁尝试。
      *
+     * @param onWaitingBluetooth 等待蓝牙开启状态变化回调（true=开始等待，false=等待结束），供界面展示
      * @param onDoorStart  某个门禁开始尝试时回调
      * @param onDoorFinish 某个门禁尝试结束时回调，携带成功与否及结果文案
      * @return 第一个开锁成功的门禁；全部失败返回 null
      */
     suspend fun unlockAllConcurrently(
         doors: List<DoorDevice>,
+        onWaitingBluetooth: suspend (Boolean) -> Unit = {},
         onDoorStart: suspend (door: DoorDevice) -> Unit = {},
         onDoorFinish: suspend (door: DoorDevice, success: Boolean, resultText: String) -> Unit = { _, _, _ -> }
     ): DoorDevice? = coroutineScope {
         if (doors.isEmpty()) return@coroutineScope null
 
+        // 等待蓝牙开启：与一键轮询的 tryUnlock 完全一致的逻辑
+        // （同一 waitForBluetooth、同一 getPollWaitTime、同一「蓝牙未开启」提示）
         var adapter = requireAdapter()
         if (adapter == null || !adapter.isEnabled) {
-            // 蓝牙未开时先等待（与 tryUnlock 的轮询兜底一致），避免并发模式静默失败
-            if (!waitForBluetooth(ConfigManager.getPollWaitTime())) return@coroutineScope null
+            onWaitingBluetooth(true)
+            if (!waitForBluetooth(ConfigManager.getPollWaitTime())) {
+                onWaitingBluetooth(false)
+                showToast("蓝牙未开启")
+                return@coroutineScope null
+            }
             adapter = requireAdapter()
+            if (adapter == null || !adapter.isEnabled) {
+                onWaitingBluetooth(false)
+                showToast("蓝牙未开启")
+                return@coroutineScope null
+            }
+            onWaitingBluetooth(false)
         }
-        if (adapter == null || !adapter.isEnabled) return@coroutineScope null
         val activeAdapter = adapter
 
         val validDoors = doors.filter { BluetoothAdapter.checkBluetoothAddress(it.mac) }

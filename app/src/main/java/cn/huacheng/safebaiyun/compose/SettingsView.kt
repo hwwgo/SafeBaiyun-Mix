@@ -3,9 +3,8 @@ package cn.huacheng.safebaiyun.compose
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -113,182 +112,216 @@ fun SettingsView(navController: NavController) {
                 }
             )
 
-            Column(
+            // 使用 LazyColumn 替代 Column + verticalScroll：
+            // 设置项较多且含多个 OutlinedTextField / Switch，普通 Column 会一次性
+            // 组合并测量全部卡片，debug 包滚动时明显掉帧。LazyColumn 按需组合、
+            // 复用子项，配合稳定 key 可消除上下拖动时的卡顿。
+            LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 12.dp)
-                    .verticalScroll(rememberScrollState()),
+                    .padding(horizontal = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Spacer(modifier = Modifier.height(4.dp))
+                item(key = "top_spacer") { Spacer(modifier = Modifier.height(4.dp)) }
 
-                ShortcutCreatorCard()
+                item(key = "shortcut") { ShortcutCreatorCard() }
 
-                InfoCard()
+                item(key = "info") { InfoCard() }
 
-                ThemeModeCard(
-                    current = ThemeModeState.mode,
-                    onSelect = { ThemeModeState.select(it) }
-                )
+                item(key = "theme") {
+                    ThemeModeCard(
+                        current = ThemeModeState.mode,
+                        onSelect = { ThemeModeState.select(it) }
+                    )
+                }
 
-                UnlockModeCard(
-                    current = unlockMode,
-                    onSelect = {
-                        unlockMode = it
-                        hasChanges = true
-                    }
-                )
+                item(key = "unlock_mode") {
+                    UnlockModeCard(
+                        current = unlockMode,
+                        onSelect = {
+                            unlockMode = it
+                            hasChanges = true
+                        }
+                    )
+                }
 
-                SettingsSwitchCard(
-                    icon = Icons.Default.FormatSize,
-                    title = "大字体模式",
-                    description = "放大界面文字，方便阅读",
-                    checked = largeFont,
-                    onCheckedChange = {
-                        largeFont = it
-                        hasChanges = true
-                    }
-                )
+                item(key = "large_font") {
+                    SettingsSwitchCard(
+                        icon = Icons.Default.FormatSize,
+                        title = "大字体模式",
+                        description = "放大界面文字，方便阅读",
+                        checked = largeFont,
+                        onCheckedChange = {
+                            largeFont = it
+                            hasChanges = true
+                        }
+                    )
+                }
 
-                SettingsSwitchCard(
-                    icon = Icons.Default.Vibration,
-                    title = "开锁成功震动",
-                    description = "开门成功后手机震动提示",
-                    checked = unlockVibration,
-                    onCheckedChange = {
-                        unlockVibration = it
-                        hasChanges = true
-                    }
-                )
+                item(key = "vibration") {
+                    SettingsSwitchCard(
+                        icon = Icons.Default.Vibration,
+                        title = "开锁成功震动",
+                        description = "开门成功后手机震动提示",
+                        checked = unlockVibration,
+                        onCheckedChange = {
+                            unlockVibration = it
+                            hasChanges = true
+                        }
+                    )
+                }
 
-                ConfigItem(
-                    label = "震动时长",
-                    description = "开锁成功后手机震动的持续时间，关闭震动后此项不会生效",
-                    value = unlockVibrationDuration,
-                    onValueChange = {
-                        unlockVibrationDuration = it
-                        hasChanges = true
-                    },
-                    defaultValue = ConfigManager.getDefaultUnlockVibrationDuration().toString(),
-                    unit = "毫秒"
-                )
+                item(key = "vibration_duration") {
+                    ConfigItem(
+                        label = "震动时长",
+                        description = "开锁成功后手机震动的持续时间，关闭震动后此项不会生效",
+                        value = unlockVibrationDuration,
+                        onValueChange = {
+                            unlockVibrationDuration = it
+                            hasChanges = true
+                        },
+                        defaultValue = ConfigManager.getDefaultUnlockVibrationDuration().toString(),
+                        unit = "毫秒"
+                    )
+                }
 
-                SettingsSwitchCard(
-                    icon = Icons.Default.History,
-                    title = "开锁记录",
-                    description = "记录开锁成功、失败、时间和耗时",
-                    checked = unlockRecord,
-                    onCheckedChange = {
-                        unlockRecord = it
-                        hasChanges = true
-                    }
-                )
+                item(key = "unlock_record") {
+                    SettingsSwitchCard(
+                        icon = Icons.Default.History,
+                        title = "开锁记录",
+                        description = "记录开锁成功、失败、时间和耗时",
+                        checked = unlockRecord,
+                        onCheckedChange = {
+                            unlockRecord = it
+                            hasChanges = true
+                        }
+                    )
+                }
 
-                SettingsSwitchCard(
-                    icon = Icons.Default.ExitToApp,
-                    title = "开锁成功后自动退出",
-                    description = "解锁成功后自动关闭应用，从快捷方式或小部件开门时无需手动返回",
-                    checked = autoExit,
-                    onCheckedChange = {
-                        autoExit = it
-                        hasChanges = true
-                    }
-                )
+                item(key = "auto_exit") {
+                    SettingsSwitchCard(
+                        icon = Icons.Default.ExitToApp,
+                        title = "开锁成功后自动退出",
+                        description = "解锁成功后自动关闭应用，从快捷方式或小部件开门时无需手动返回",
+                        checked = autoExit,
+                        onCheckedChange = {
+                            autoExit = it
+                            hasChanges = true
+                        }
+                    )
+                }
 
-                SettingsSwitchCard(
-                    icon = Icons.Default.Refresh,
-                    title = "打开软件自动开锁",
-                    description = "启动应用后自动执行一键开锁",
-                    checked = autoPoll,
-                    onCheckedChange = {
-                        autoPoll = it
-                        hasChanges = true
-                    }
-                )
+                item(key = "auto_poll") {
+                    SettingsSwitchCard(
+                        icon = Icons.Default.Refresh,
+                        title = "打开软件自动开锁",
+                        description = "启动应用后自动执行一键开锁",
+                        checked = autoPoll,
+                        onCheckedChange = {
+                            autoPoll = it
+                            hasChanges = true
+                        }
+                    )
+                }
 
-                SettingsSwitchCard(
-                    icon = Icons.Default.BluetoothSearching,
-                    title = "开锁前探测附近门禁",
-                    description = "开锁前按顺序探测已勾选的门禁，命中后优先开锁",
-                    checked = autoScan,
-                    onCheckedChange = {
-                        autoScan = it
-                        hasChanges = true
-                    }
-                )
+                item(key = "auto_scan") {
+                    SettingsSwitchCard(
+                        icon = Icons.Default.BluetoothSearching,
+                        title = "开锁前探测附近门禁",
+                        description = "开锁前按顺序探测已勾选的门禁，命中后优先开锁",
+                        checked = autoScan,
+                        onCheckedChange = {
+                            autoScan = it
+                            hasChanges = true
+                        }
+                    )
+                }
 
-                ConfigItem(
-                    label = "单个门禁探测时长",
-                    description = "开锁前探测每个门禁的最长时间，发现后立即尝试开锁",
-                    value = scanDuration,
-                    onValueChange = {
-                        scanDuration = it
-                        hasChanges = true
-                    },
-                    defaultValue = ConfigManager.getDefaultScanDuration().toString(),
-                    unit = "毫秒"
-                )
+                item(key = "scan_duration") {
+                    ConfigItem(
+                        label = "单个门禁探测时长",
+                        description = "开锁前探测每个门禁的最长时间，发现后立即尝试开锁",
+                        value = scanDuration,
+                        onValueChange = {
+                            scanDuration = it
+                            hasChanges = true
+                        },
+                        defaultValue = ConfigManager.getDefaultScanDuration().toString(),
+                        unit = "毫秒"
+                    )
+                }
 
-                ConfigItem(
-                    label = "等待蓝牙连接时间",
-                    description = "开锁时等待手机与门禁建立蓝牙连接的最长时间",
-                    value = pollWaitTime,
-                    onValueChange = {
-                        pollWaitTime = it
-                        hasChanges = true
-                    },
-                    defaultValue = ConfigManager.getDefaultPollWaitTime().toString(),
-                    unit = "毫秒"
-                )
+                item(key = "poll_wait_time") {
+                    ConfigItem(
+                        label = "等待蓝牙连接时间",
+                        description = "开锁时等待手机与门禁建立蓝牙连接的最长时间",
+                        value = pollWaitTime,
+                        onValueChange = {
+                            pollWaitTime = it
+                            hasChanges = true
+                        },
+                        defaultValue = ConfigManager.getDefaultPollWaitTime().toString(),
+                        unit = "毫秒"
+                    )
+                }
 
-                ConfigItem(
-                    label = "单次开锁超时时间",
-                    description = "一次开锁操作允许的最长时间，超时则判定失败",
-                    value = unlockTimeout,
-                    onValueChange = {
-                        unlockTimeout = it
-                        hasChanges = true
-                    },
-                    defaultValue = ConfigManager.getDefaultUnlockTimeout().toString(),
-                    unit = "毫秒"
-                )
+                item(key = "unlock_timeout") {
+                    ConfigItem(
+                        label = "单次开锁超时时间",
+                        description = "一次开锁操作允许的最长时间，超时则判定失败",
+                        value = unlockTimeout,
+                        onValueChange = {
+                            unlockTimeout = it
+                            hasChanges = true
+                        },
+                        defaultValue = ConfigManager.getDefaultUnlockTimeout().toString(),
+                        unit = "毫秒"
+                    )
+                }
 
-                ConfigItem(
-                    label = "门禁切换等待时间",
-                    description = "探测或开锁时，切换到下一个门禁前等待的时间",
-                    value = pollInterval,
-                    onValueChange = {
-                        pollInterval = it
-                        hasChanges = true
-                    },
-                    defaultValue = ConfigManager.getDefaultPollInterval().toString(),
-                    unit = "毫秒"
-                )
+                item(key = "poll_interval") {
+                    ConfigItem(
+                        label = "门禁切换等待时间",
+                        description = "探测或开锁时，切换到下一个门禁前等待的时间",
+                        value = pollInterval,
+                        onValueChange = {
+                            pollInterval = it
+                            hasChanges = true
+                        },
+                        defaultValue = ConfigManager.getDefaultPollInterval().toString(),
+                        unit = "毫秒"
+                    )
+                }
 
-                ConfigItem(
-                    label = "开锁结果显示时间",
-                    description = "开锁完成后，成功或失败状态显示的时间",
-                    value = resultDelay,
-                    onValueChange = {
-                        resultDelay = it
-                        hasChanges = true
-                    },
-                    defaultValue = ConfigManager.getDefaultResultDelay().toString(),
-                    unit = "毫秒"
-                )
+                item(key = "result_delay") {
+                    ConfigItem(
+                        label = "开锁结果显示时间",
+                        description = "开锁完成后，成功或失败状态显示的时间",
+                        value = resultDelay,
+                        onValueChange = {
+                            resultDelay = it
+                            hasChanges = true
+                        },
+                        defaultValue = ConfigManager.getDefaultResultDelay().toString(),
+                        unit = "毫秒"
+                    )
+                }
 
-                ConfigItem(
-                    label = "状态恢复时间",
-                    description = "显示开锁结果后，自动恢复到空闲状态的时间",
-                    value = resetDelay,
-                    onValueChange = {
-                        resetDelay = it
-                        hasChanges = true
-                    },
-                    defaultValue = ConfigManager.getDefaultResetDelay().toString(),
-                    unit = "毫秒"
-                )
-                Spacer(modifier = Modifier.height(16.dp))
+                item(key = "reset_delay") {
+                    ConfigItem(
+                        label = "状态恢复时间",
+                        description = "显示开锁结果后，自动恢复到空闲状态的时间",
+                        value = resetDelay,
+                        onValueChange = {
+                            resetDelay = it
+                            hasChanges = true
+                        },
+                        defaultValue = ConfigManager.getDefaultResetDelay().toString(),
+                        unit = "毫秒"
+                    )
+                }
+
+                item(key = "bottom_spacer") { Spacer(modifier = Modifier.height(16.dp)) }
             }
         }
     }

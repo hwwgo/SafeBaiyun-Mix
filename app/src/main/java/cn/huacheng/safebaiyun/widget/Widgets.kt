@@ -134,19 +134,24 @@ object SmallWidget : GlanceAppWidget() {
             val prefs: Preferences = currentState()
             val boundDoorId = prefs[doorIdKey]
 
-            // 优先使用 Widget 绑定的门禁；未绑定则兼容原行为：用第一个门禁。
-            val door = boundDoorId
-                ?.let { doorId -> DataRepo.getDoors().find { it.id == doorId } }
-                ?: DataRepo.getDoors().firstOrNull()
+            // 关键修复：绑定「一键开锁」时必须原样透传 ALL_DOORS_ID 给主界面，
+            // 由主界面走一键轮询 / 一键并发流程。
+            // 此前把 ALL_DOORS_ID 当普通门禁 ID 去 find，找不到就回退到
+            // 第一个门禁，导致点击后只解锁单个门禁。
+            val doorId = when (boundDoorId) {
+                ShortcutActivity.ALL_DOORS_ID -> ShortcutActivity.ALL_DOORS_ID
+                null -> DataRepo.getDoors().firstOrNull()?.id ?: ""  // 未绑定：兼容旧行为，开第一个门
+                else -> boundDoorId                                  // 具体门禁：原样透传
+            }
 
             GlanceTheme {
-                WidgetContent(door?.id)
+                WidgetContent(doorId)
             }
         }
     }
 
     @Composable
-    private fun WidgetContent(doorId: String?) {
+    private fun WidgetContent(doorId: String) {
         Box(
             modifier = GlanceModifier
                 .fillMaxSize()
@@ -158,7 +163,7 @@ object SmallWidget : GlanceAppWidget() {
                 contentDescription = "开门",
                 backgroundColor = WidgetPrimary,
                 contentColor = WidgetOnPrimary,
-                onClick = actionSendBroadcast(unlockIntent(doorId ?: ""))
+                onClick = actionSendBroadcast(unlockIntent(doorId))
             )
         }
     }

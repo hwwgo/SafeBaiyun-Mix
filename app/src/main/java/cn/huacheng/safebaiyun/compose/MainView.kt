@@ -134,26 +134,8 @@ fun MainView(
         val startTime = System.currentTimeMillis()
         val n = selectedDoors.size
         try {
-            // ========== 阶段一：等待蓝牙开启 ==========
-            // 与轮询模式保持一致：蓝牙没开时先等待并展示「等待蓝牙开启...」，
-            // 不再直接静默返回（此前并发模式会立即失败且按钮不显示任何进度）。
-            val bluetoothAdapter = BluetoothAdapter.getDefaultAdapter()
-            if (bluetoothAdapter == null || !bluetoothAdapter.isEnabled) {
-                pollingState = PollingState.WAITING_BLUETOOTH
-                pollingCurrentIndex = 0
-                pollingTotal = 0
-                pollingProgress = "等待蓝牙开启..."
-            }
-
-            val bluetoothReady = waitForBluetoothWithin(ConfigManager.getPollWaitTime())
-            if (!bluetoothReady) {
-                pollingState = PollingState.IDLE
-                pollingProgress = "蓝牙未开启，并发开锁已跳过"
-                showToast("蓝牙未开启，并发开锁已跳过")
-                return
-            }
-
-            // ========== 阶段二：并发开锁 ==========
+            // 等待蓝牙 + 并发开锁统一由 UnlockRepo 处理：
+            // 等待蓝牙的逻辑与一键轮询（tryUnlock）完全一致，通过回调把等待状态显示到首页。
             pollingState = PollingState.POLLING
             pollingCurrentIndex = 0
             pollingTotal = n
@@ -161,6 +143,21 @@ fun MainView(
 
             val result = UnlockRepo.unlockAllConcurrently(
                 doors = selectedDoors,
+                onWaitingBluetooth = { waiting ->
+                    withContext(Dispatchers.Main) {
+                        if (waiting) {
+                            pollingState = PollingState.WAITING_BLUETOOTH
+                            pollingCurrentIndex = 0
+                            pollingTotal = 0
+                            pollingProgress = "等待蓝牙开启..."
+                        } else {
+                            pollingState = PollingState.POLLING
+                            pollingCurrentIndex = 0
+                            pollingTotal = n
+                            pollingProgress = "正在并发开锁 $n 个门禁..."
+                        }
+                    }
+                },
                 onDoorStart = { door ->
                     withContext(Dispatchers.Main) {
                         unlockSteps[door.id] = "正在并发开锁..."
