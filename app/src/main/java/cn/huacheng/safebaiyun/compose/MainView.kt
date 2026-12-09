@@ -2,7 +2,6 @@ package cn.huacheng.safebaiyun.compose
 
 import android.Manifest
 import android.app.Activity
-import android.bluetooth.BluetoothAdapter
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -41,7 +40,6 @@ import cn.huacheng.safebaiyun.util.showToast
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collectLatest
@@ -124,6 +122,20 @@ fun MainView(
     }
 
     /**
+     * 开锁成功后的统一提示：Toast（成功 + 用时）→ 按设置自动退出。
+     * 单门开锁、探测开锁、轮询、并发四条路径共用，避免三份重复代码。
+     */
+    fun announceUnlockSuccess(startTime: Long) {
+        val elapsed = System.currentTimeMillis() - startTime
+        scope.launch {
+            showToast("✅ 已成功开门！")
+            delay(1500)
+            showToast("用时 ${elapsed}ms")
+            exitAppIfEnabled()
+        }
+    }
+
+    /**
      * 并发模式的一键开锁：所有勾选的门禁同时发起开锁尝试，
      * 例如勾选两个门禁，这两个门禁会同时开始尝试开锁。
      *
@@ -172,14 +184,8 @@ fun MainView(
 
             pollingState = PollingState.IDLE
             if (result != null) {
-                val elapsed = System.currentTimeMillis() - startTime
                 pollingProgress = "✅ 已开启: ${result.name}"
-                scope.launch {
-                    showToast("✅ 已成功开门！")
-                    delay(1500)
-                    showToast("用时 ${elapsed}ms")
-                    exitAppIfEnabled()
-                }
+                announceUnlockSuccess(startTime)
             } else {
                 pollingProgress = "❌ 未找到可开门禁"
             }
@@ -237,21 +243,12 @@ fun MainView(
                 )
 
                 if (matchedDoor != null) {
-                    val elapsed = System.currentTimeMillis() - startTime
                     pollingCurrentIndex = totalSteps
                     pollingTotal = totalSteps
                     pollingState = PollingState.IDLE
                     pollingProgress = "✅ 已开启: ${matchedDoor.name}"
                     doors.value = DataRepo.getDoors()
-
-                    withContext(Dispatchers.Main) {
-                        showToast("✅ 已成功开门！")
-                    }
-                    scope.launch {
-                        delay(1500)
-                        showToast("用时 ${elapsed}ms")
-                        exitAppIfEnabled()
-                    }
+                    announceUnlockSuccess(startTime)
                     return
                 }
 
@@ -265,36 +262,27 @@ fun MainView(
             pollingTotal = totalSteps
             pollingProgress = "正在轮询门禁 1/$n"
 
-            coroutineScope {
-                val job = UnlockRepo.startPolling(
-                    scope = this,
-                    doors = selectedDoors,
-                    onProgress = { index, _, name ->
-                        withContext(Dispatchers.Main) {
-                            pollingCurrentIndex = probeSteps + index
-                            pollingTotal = totalSteps
-                            pollingProgress = "正在轮询门禁 $index/$n: $name"
-                        }
-                    },
-                    onComplete = { result ->
-                        pollingState = PollingState.IDLE
-                        if (result != null) {
-                            val elapsed = System.currentTimeMillis() - startTime
-                            pollingProgress = "✅ 已开启: ${result.name}"
-                            scope.launch {
-                                showToast("✅ 已成功开门！")
-                                delay(1500)
-                                showToast("用时 ${elapsed}ms")
-                                exitAppIfEnabled()
-                            }
-                        } else {
-                            pollingProgress = "❌ 未找到可开门禁"
-                        }
-                        doors.value = DataRepo.getDoors()
+            // 直接在当前协程里跑完轮询即可（原来用 startPolling + job.join 多包了一层作用域），
+            // 停止按钮取消 pollingFlowJob 时同样会取消本次轮询。
+            val result = UnlockRepo.pollAllDoors(
+                doors = selectedDoors,
+                onProgress = { index, _, name ->
+                    withContext(Dispatchers.Main) {
+                        pollingCurrentIndex = probeSteps + index
+                        pollingTotal = totalSteps
+                        pollingProgress = "正在轮询门禁 $index/$n: $name"
                     }
-                )
-                job.join()
+                }
+            )
+
+            pollingState = PollingState.IDLE
+            if (result != null) {
+                pollingProgress = "✅ 已开启: ${result.name}"
+                announceUnlockSuccess(startTime)
+            } else {
+                pollingProgress = "❌ 未找到可开门禁"
             }
+            doors.value = DataRepo.getDoors()
         } catch (e: CancellationException) {
             pollingState = PollingState.IDLE
             pollingProgress = "⏹ 已停止轮询"
@@ -302,15 +290,20 @@ fun MainView(
         }
     }
 
-    fun startPollingFlow(selectedDoors: List<DoorDevice>) {
+    /** 启动一次开锁流程；重复触发时取消上一次（原来在两处各写了一遍相同的 try/finally） */
+    fun launchPollingFlow(block: suspend () -> Unit) {
         pollingFlowJob?.cancel()
         pollingFlowJob = scope.launch {
             try {
-                runScanThenPolling(selectedDoors)
+                block()
             } finally {
                 pollingFlowJob = null
             }
         }
+    }
+
+    fun startPollingFlow(selectedDoors: List<DoorDevice>) {
+        launchPollingFlow { runScanThenPolling(selectedDoors) }
     }
 
     /**
@@ -457,51 +450,44 @@ fun MainView(
             return@LaunchedEffect
         }
 
-        pollingFlowJob?.cancel()
-        pollingFlowJob = scope.launch {
-            try {
-                val autoLabel = if (ConfigManager.getUnlockMode() == UnlockMode.CONCURRENT)
-                    "自动并发开锁" else "自动轮询"
-                pollingState = PollingState.WAITING_BLUETOOTH
-                pollingCurrentIndex = 0
-                pollingTotal = 0
-                pollingProgress = "等待蓝牙开启..."
+        launchPollingFlow {
+            val autoLabel = if (ConfigManager.getUnlockMode() == UnlockMode.CONCURRENT)
+                "自动并发开锁" else "自动轮询"
+            pollingState = PollingState.WAITING_BLUETOOTH
+            pollingCurrentIndex = 0
+            pollingTotal = 0
+            pollingProgress = "等待蓝牙开启..."
 
-                val waitTime = ConfigManager.getPollWaitTime()
-                val bluetoothReady = waitForBluetoothWithin(waitTime)
-
-                if (!bluetoothReady) {
-                    pollingState = PollingState.IDLE
-                    pollingProgress = "蓝牙未开启，${autoLabel}已跳过"
-                    autoPollExecuted = true
-                    showToast("蓝牙未开启，${autoLabel}已跳过")
-                    return@launch
-                }
-
-                if (!hasAllBlePermissions(context)) {
-                    if (scanPermissionResult == null) {
-                        val permissions = blePermissions()
-
-                        if (permissions.isNotEmpty()) {
-                            pollingProgress = "需要蓝牙权限..."
-                            scanPermissionLauncher.launch(permissions)
-                            return@launch
-                        }
-                    }
-
-                    pollingState = PollingState.IDLE
-                    pollingProgress = "未授予蓝牙权限，${autoLabel}已跳过"
-                    autoPollExecuted = true
-                    showToast("未授予蓝牙权限，${autoLabel}已跳过")
-                    return@launch
-                }
-
+            // 与开锁流程共用同一套等待实现，避免两份 200ms 轮询逻辑
+            if (!UnlockRepo.waitForBluetooth(ConfigManager.getPollWaitTime())) {
+                pollingState = PollingState.IDLE
+                pollingProgress = "蓝牙未开启，${autoLabel}已跳过"
                 autoPollExecuted = true
-                delay(100)
-                runScanThenPolling(selectedDoors)
-            } finally {
-                pollingFlowJob = null
+                showToast("蓝牙未开启，${autoLabel}已跳过")
+                return@launchPollingFlow
             }
+
+            if (!hasAllBlePermissions(context)) {
+                if (scanPermissionResult == null) {
+                    val permissions = blePermissions()
+
+                    if (permissions.isNotEmpty()) {
+                        pollingProgress = "需要蓝牙权限..."
+                        scanPermissionLauncher.launch(permissions)
+                        return@launchPollingFlow
+                    }
+                }
+
+                pollingState = PollingState.IDLE
+                pollingProgress = "未授予蓝牙权限，${autoLabel}已跳过"
+                autoPollExecuted = true
+                showToast("未授予蓝牙权限，${autoLabel}已跳过")
+                return@launchPollingFlow
+            }
+
+            autoPollExecuted = true
+            delay(100)
+            runScanThenPolling(selectedDoors)
         }
     }
 
@@ -561,9 +547,9 @@ fun MainView(
                                 current = pollingCurrentIndex,
                                 total = pollingTotal,
                                 onStop = {
+                                    // 取消流程协程即可：轮询/并发都直接跑在这个协程里，
+                                    // 其 finally 会把 pollingFlowJob 置空
                                     pollingFlowJob?.cancel()
-                                    pollingFlowJob = null
-                                    UnlockRepo.stopPolling()
                                     pollingState = PollingState.IDLE
                                     pollingProgress = "⏹ 已停止轮询"
                                 }
@@ -575,8 +561,7 @@ fun MainView(
                         CompactDoorList(
                             doors = doors,
                             unlockSteps = unlockSteps,
-                            onUnlock = { unlockSingleDoor(it) },
-                            onRefresh = { doors.value = DataRepo.getDoors() }
+                            onUnlock = { unlockSingleDoor(it) }
                         )
                     }
                 } else {
@@ -765,28 +750,24 @@ private fun CompactProgressBar(
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        val barModifier = Modifier
+            .weight(1f)
+            .height(4.dp)
+            .clip(RoundedCornerShape(2.dp))
+        val trackColor = MaterialTheme.colorScheme.surfaceVariant
+
         if (state == PollingState.WAITING_BLUETOOTH) {
             LinearProgressIndicator(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(2.dp)),
+                modifier = barModifier,
                 color = ColorOSPrimary,
-                trackColor = MaterialTheme.colorScheme.surfaceVariant
+                trackColor = trackColor
             )
         } else {
             LinearProgressIndicator(
-                progress = if (total > 0) {
-                    (current.toFloat() / total).coerceIn(0f, 1f)
-                } else {
-                    0f
-                },
-                modifier = Modifier
-                    .weight(1f)
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(2.dp)),
+                progress = if (total > 0) (current.toFloat() / total).coerceIn(0f, 1f) else 0f,
+                modifier = barModifier,
                 color = ColorOSPrimary,
-                trackColor = MaterialTheme.colorScheme.surfaceVariant
+                trackColor = trackColor
             )
         }
         Spacer(modifier = Modifier.width(8.dp))
@@ -834,7 +815,6 @@ private fun CompactDoorList(
     doors: MutableState<List<DoorDevice>>,
     unlockSteps: Map<String, String>,
     onUnlock: (DoorDevice) -> Unit,
-    onRefresh: () -> Unit,
 ) {
     if (doors.value.isEmpty()) {
         Box(
@@ -859,6 +839,11 @@ private fun CompactDoorList(
         return
     }
 
+    // 列表任何变更后统一刷新一次，避免每个回调重复写 `doors.value = DataRepo.getDoors()`
+    fun refreshDoors() {
+        doors.value = DataRepo.getDoors()
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -870,15 +855,15 @@ private fun CompactDoorList(
                 onUnlock = onUnlock,
                 onToggleSelected = { id ->
                     DataRepo.toggleSelected(id)
-                    doors.value = DataRepo.getDoors()
+                    refreshDoors()
                 },
                 onMoveUp = { id ->
                     DataRepo.moveDoor(id, -1)
-                    doors.value = DataRepo.getDoors()
+                    refreshDoors()
                 },
                 onMoveDown = { id ->
                     DataRepo.moveDoor(id, 1)
-                    doors.value = DataRepo.getDoors()
+                    refreshDoors()
                 }
             )
         }
@@ -960,7 +945,7 @@ private fun CompactDoorCard(
                     )
                 }
 
-                if (isUnlocking && unlockStep.isNotEmpty()) {
+                if (isUnlocking) {
                     Spacer(modifier = Modifier.height(4.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
@@ -1103,24 +1088,6 @@ private fun unlockStepColor(step: String, default: Color): Color =
         step.contains("失败") || step.contains("超时") -> ColorOSError
         else -> default
     }
-
-private suspend fun waitForBluetoothWithin(timeoutMs: Long): Boolean {
-    val timeout = timeoutMs.coerceAtLeast(0L)
-    val start = System.currentTimeMillis()
-
-    while (true) {
-        val adapter = BluetoothAdapter.getDefaultAdapter()
-        if (adapter != null && adapter.isEnabled) {
-            return true
-        }
-
-        if (System.currentTimeMillis() - start >= timeout) {
-            return false
-        }
-
-        delay(200)
-    }
-}
 
 /** 按系统版本返回所需的蓝牙权限：API 31+ 用 CONNECT/SCAN，23-30 用 BLUETOOTH/定位，更低版本无需权限 */
 private fun blePermissions(): Array<String> = when {

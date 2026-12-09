@@ -16,13 +16,15 @@ import cn.huacheng.safebaiyun.util.ConfigManager
 import cn.huacheng.safebaiyun.util.ContextHolder
 import cn.huacheng.safebaiyun.util.Crypto
 import cn.huacheng.safebaiyun.util.showToast
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -38,16 +40,16 @@ object UnlockRepo {
     private const val TAG = "UnlockRepo"
     private const val MAGIC_SERVICE = "14839ac4-7d7e-415c-9a42-167340cf2339"
 
+    /** 等待蓝牙开启时的轮询间隔 */
+    private const val BLUETOOTH_POLL_INTERVAL_MS = 200L
+
     // ---------- 状态流 ----------
     private val _unlockStep = MutableStateFlow("")
     val unlockStep: StateFlow<String> = _unlockStep
 
-    // ---------- 轮询控制 ----------
-    private var pollJob: Job? = null
-
     // ============================================================
     //  统一 GATT 开锁引擎：连接 -> 发现服务 -> 读挑战码 -> 写指令
-    //  tryUnlock 与 probeAndUnlockSingle 共用，事件通过回调上报
+    //  tryUnlock 与 probeAndUnlock 共用，事件通过回调上报
     // ============================================================
 
     enum class ProbeOutcome {
@@ -55,6 +57,23 @@ object UnlockRepo {
         UNLOCK_FAILED,  // 连上了，但开锁失败
         NOT_CONNECTED   // 连接阶段失败或超时，门禁不在附近
     }
+
+    /** 开锁结果文案（写入开锁记录 / 回传给界面） */
+    private val ProbeOutcome?.resultText: String
+        get() = when (this) {
+            ProbeOutcome.UNLOCKED -> "开锁成功"
+            ProbeOutcome.UNLOCK_FAILED -> "开锁失败"
+            ProbeOutcome.NOT_CONNECTED -> "连接失败"
+            null -> "开锁超时"
+        }
+
+    /** 单门开锁时的步骤提示文案 */
+    private val ProbeOutcome?.stepText: String
+        get() = when (this) {
+            ProbeOutcome.UNLOCKED -> "✅ 开锁成功"
+            null -> "❌ 开锁超时"
+            else -> "❌ 开锁失败"
+        }
 
     private class GattUnlockEngine(
         private val adapter: BluetoothAdapter,
@@ -67,6 +86,13 @@ object UnlockRepo {
         private var completed = false
         private var connected = false
         private var unlockPhaseStarted = false
+        private var timeoutJob: Job? = null
+
+        /**
+         * 超时任务专用作用域：整台引擎只创建一次，finish 时统一取消。
+         * （原实现每次 launchTimeout 都新建 CoroutineScope，任务结束后作用域残留）
+         */
+        private val timeoutScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         /**
          * @param connectTimeoutMs 连接阶段超时；超时且未连上 -> NOT_CONNECTED
@@ -79,6 +105,7 @@ object UnlockRepo {
                     if (completed) return
                     completed = true
                     timeoutJob?.cancel()
+                    timeoutScope.cancel()
                     runCatching { gatt?.close() }
                     if (cont.isActive) cont.resume(outcome)
                 }
@@ -88,14 +115,13 @@ object UnlockRepo {
                     private var writeChar: BluetoothGattCharacteristic? = null
 
                     private fun sendCommand(g: BluetoothGatt, value: ByteArray) {
-                        val command = Crypto.encryptData(value, Crypto.hexToByteArray(mac), key)
                         val wc = writeChar
                         if (wc == null) {
                             onEvent("未找到写特征")
                             finish(ProbeOutcome.UNLOCK_FAILED)
                             return
                         }
-                        wc.value = command
+                        wc.value = Crypto.encryptData(value, Crypto.hexToByteArray(mac), key)
                         wc.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
                         g.writeCharacteristic(wc)
                     }
@@ -136,10 +162,11 @@ object UnlockRepo {
                             finish(ProbeOutcome.UNLOCK_FAILED)
                             return
                         }
-                        service.characteristics.forEach { ch ->
-                            val props = ch.properties
-                            if (props and BluetoothGattCharacteristic.PROPERTY_READ != 0) readChar = ch
-                            if (props and BluetoothGattCharacteristic.PROPERTY_WRITE != 0) writeChar = ch
+                        readChar = service.characteristics.firstOrNull {
+                            it.properties and BluetoothGattCharacteristic.PROPERTY_READ != 0
+                        }
+                        writeChar = service.characteristics.firstOrNull {
+                            it.properties and BluetoothGattCharacteristic.PROPERTY_WRITE != 0
                         }
                         if (readChar == null || writeChar == null) {
                             onEvent("未找到读/写特征")
@@ -211,10 +238,8 @@ object UnlockRepo {
                 cont.invokeOnCancellation { finish(ProbeOutcome.NOT_CONNECTED) }
             }
 
-        private var timeoutJob: Job? = null
-
         private fun launchTimeout(ms: Long, block: () -> Unit): Job =
-            CoroutineScope(Dispatchers.IO).launch {
+            timeoutScope.launch {
                 delay(ms)
                 block()
             }
@@ -224,6 +249,40 @@ object UnlockRepo {
         val bluetoothManager = ContextHolder.get()
             .getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
         return bluetoothManager.adapter
+    }
+
+    // ============================================================
+    //  等待蓝牙开启 + 校验适配器
+    //
+    //  一键轮询（tryUnlock）与一键并发（unlockAllConcurrently）共用同一段逻辑：
+    //  等待时长取 getPollWaitTime()，超时统一提示「蓝牙未开启」。
+    //
+    //  @param onWaiting 等待开始(true)/结束(false) 回调，供界面显示「等待蓝牙开启...」
+    // ============================================================
+
+    private suspend fun awaitEnabledAdapter(
+        onWaiting: suspend (Boolean) -> Unit = {}
+    ): BluetoothAdapter? {
+        requireAdapter()?.takeIf { it.isEnabled }?.let { return it }
+
+        onWaiting(true)
+        val ready = try {
+            waitForBluetooth(ConfigManager.getPollWaitTime())
+        } finally {
+            onWaiting(false)
+        }
+        if (!ready) {
+            showToast("蓝牙未开启")
+            return null
+        }
+
+        // 等待期间蓝牙可能刚关闭，再确认一次
+        val adapter = requireAdapter()
+        if (adapter == null || !adapter.isEnabled) {
+            showToast("蓝牙未开启")
+            return null
+        }
+        return adapter
     }
 
     // ============================================================
@@ -237,22 +296,12 @@ object UnlockRepo {
         step("准备开锁...")
         val startTime = System.currentTimeMillis()
 
-        var adapter = requireAdapter()
-        if (adapter == null || !adapter.isEnabled) {
-            step("等待蓝牙开启...")
-            if (!waitForBluetooth(ConfigManager.getPollWaitTime())) {
-                step("蓝牙未开启")
-                showToast("蓝牙未开启")
-                return false
-            }
-            adapter = requireAdapter()
-            if (adapter == null || !adapter.isEnabled) {
-                step("蓝牙未开启")
-                showToast("蓝牙未开启")
-                return false
-            }
-            step("准备开锁...")
+        val adapter = awaitEnabledAdapter { waiting -> if (waiting) step("等待蓝牙开启...") }
+        if (adapter == null) {
+            step("蓝牙未开启")
+            return false
         }
+        step("准备开锁...")
 
         if (!BluetoothAdapter.checkBluetoothAddress(mac)) {
             step("MAC地址错误")
@@ -260,36 +309,15 @@ object UnlockRepo {
             return false
         }
 
-        val outcome = withTimeoutOrNull(ConfigManager.getUnlockTimeout()) {
-            GattUnlockEngine(adapter!!, mac, key, onEvent = ::step).run(
-                connectTimeoutMs = ConfigManager.getUnlockTimeout(),
-                unlockTimeoutMs = ConfigManager.getUnlockTimeout()
-            )
+        val unlockTimeout = ConfigManager.getUnlockTimeout()
+        val outcome = withTimeoutOrNull(unlockTimeout) {
+            GattUnlockEngine(adapter, mac, key, onEvent = ::step)
+                .run(connectTimeoutMs = unlockTimeout, unlockTimeoutMs = unlockTimeout)
         }
 
-        val elapsed = System.currentTimeMillis() - startTime
-        val resultText = when (outcome) {
-            ProbeOutcome.UNLOCKED -> "开锁成功"
-            null -> "开锁超时"
-            ProbeOutcome.UNLOCK_FAILED -> "开锁失败"
-            ProbeOutcome.NOT_CONNECTED -> "连接失败"
-        }
-        step(
-            when (outcome) {
-                ProbeOutcome.UNLOCKED -> "✅ 开锁成功"
-                null -> "❌ 开锁超时"
-                else -> "❌ 开锁失败"
-            }
-        )
-        UnlockRecordManager.addRecord(
-            doorName = doorName,
-            success = outcome == ProbeOutcome.UNLOCKED,
-            durationMs = elapsed,
-            result = resultText
-        )
-        if (outcome == ProbeOutcome.UNLOCKED) {
-            vibrateOnUnlockSuccess()
-        }
+        step(outcome.stepText)
+        record(doorName, outcome, System.currentTimeMillis() - startTime)
+        if (outcome == ProbeOutcome.UNLOCKED) vibrateOnUnlockSuccess()
         return outcome == ProbeOutcome.UNLOCKED
     }
 
@@ -316,14 +344,17 @@ object UnlockRepo {
 
         log("开始探测并开锁，共 ${validDoors.size} 个门禁，连接超时 ${connectTimeout}ms，开锁超时 ${unlockTimeout}ms")
 
+        // GATT 回调不是挂起环境，用外层协程作用域上报「已连接、开始开锁」；
+        // 随调用方协程一起取消，整轮探测只需创建一次。
+        val engineScope = CoroutineScope(currentCoroutineContext())
+
         for ((index, door) in validDoors.withIndex()) {
-            if (!kotlin.coroutines.coroutineContext.isActive) break
+            if (!currentCoroutineContext().isActive) break
 
             onProbe(index + 1, validDoors.size, door.name)
             log("探测第 ${index + 1}/${validDoors.size} 个: ${door.name} (${door.mac})")
 
             val attemptStart = System.currentTimeMillis()
-            val engineScope = CoroutineScope(kotlin.coroutines.coroutineContext)
             val outcome = GattUnlockEngine(
                 adapter, door.mac, door.key,
                 onEvent = { msg -> log("${door.name}: $msg") },
@@ -332,36 +363,20 @@ object UnlockRepo {
                 }
             ).run(connectTimeout, unlockTimeout)
 
+            record(door.name, outcome, System.currentTimeMillis() - attemptStart)
+
             when (outcome) {
                 ProbeOutcome.UNLOCKED -> {
                     log("✅ 探测并开锁成功: ${door.name}")
-                    UnlockRecordManager.addRecord(
-                        doorName = door.name,
-                        success = true,
-                        durationMs = System.currentTimeMillis() - attemptStart,
-                        result = "开锁成功"
-                    )
                     vibrateOnUnlockSuccess()
                     return door
                 }
                 ProbeOutcome.UNLOCK_FAILED -> {
                     log("⚠️ ${door.name} 已连接但开锁失败，跳过剩余探测，进入轮询兜底")
-                    UnlockRecordManager.addRecord(
-                        doorName = door.name,
-                        success = false,
-                        durationMs = System.currentTimeMillis() - attemptStart,
-                        result = "开锁失败"
-                    )
                     return null
                 }
                 ProbeOutcome.NOT_CONNECTED -> {
                     log("❌ 第 ${index + 1} 个未连接: ${door.name}，继续探测下一个...")
-                    UnlockRecordManager.addRecord(
-                        doorName = door.name,
-                        success = false,
-                        durationMs = System.currentTimeMillis() - attemptStart,
-                        result = "连接失败"
-                    )
                     delay(ConfigManager.getPollInterval())
                 }
             }
@@ -387,7 +402,7 @@ object UnlockRepo {
         log("开始轮询 ${doors.size} 个门禁...")
 
         for ((index, door) in doors.withIndex()) {
-            if (!kotlin.coroutines.coroutineContext.isActive) {
+            if (!currentCoroutineContext().isActive) {
                 log("轮询已被取消")
                 return null
             }
@@ -395,50 +410,19 @@ object UnlockRepo {
             onProgress(index + 1, doors.size, door.name)
             log("正在尝试第 ${index + 1}/${doors.size} 个门禁: ${door.name} (${door.mac})")
 
-            val success = try {
-                tryUnlock(door.mac, door.key, door.name)
-            } catch (e: CancellationException) {
-                log("轮询被取消")
-                throw e
-            }
-
-            if (success) {
+            // 取消异常会沿调用链自然抛出，无需再包一层 try/catch 只为记日志
+            if (tryUnlock(door.mac, door.key, door.name)) {
                 log("✅ 成功开启门禁: ${door.name}")
                 return door
-            } else {
-                log("❌ 第 ${index + 1} 个门禁开门失败，继续尝试下一个...")
-                try {
-                    delay(ConfigManager.getPollInterval())
-                } catch (e: CancellationException) {
-                    log("轮询在等待间隔中被取消")
-                    throw e
-                }
             }
+
+            log("❌ 第 ${index + 1} 个门禁开门失败，继续尝试下一个...")
+            delay(ConfigManager.getPollInterval())
         }
 
         log("所有门禁均尝试失败")
         showToast("未找到可开启的门禁")
         return null
-    }
-
-    fun stopPolling() {
-        pollJob?.cancel()
-        pollJob = null
-        log("轮询已停止")
-    }
-
-    fun startPolling(
-        scope: CoroutineScope,
-        doors: List<DoorDevice>,
-        onProgress: suspend (index: Int, total: Int, doorName: String) -> Unit = { _, _, _ -> },
-        onComplete: (DoorDevice?) -> Unit = {}
-    ): Job {
-        stopPolling()
-        pollJob = scope.launch {
-            val result = pollAllDoors(doors, onProgress)
-            onComplete(result)
-        }
-        return pollJob!!
     }
 
     // ============================================================
@@ -465,25 +449,8 @@ object UnlockRepo {
     ): DoorDevice? = coroutineScope {
         if (doors.isEmpty()) return@coroutineScope null
 
-        // 等待蓝牙开启：与一键轮询的 tryUnlock 完全一致的逻辑
-        // （同一 waitForBluetooth、同一 getPollWaitTime、同一「蓝牙未开启」提示）
-        var adapter = requireAdapter()
-        if (adapter == null || !adapter.isEnabled) {
-            onWaitingBluetooth(true)
-            if (!waitForBluetooth(ConfigManager.getPollWaitTime())) {
-                onWaitingBluetooth(false)
-                showToast("蓝牙未开启")
-                return@coroutineScope null
-            }
-            adapter = requireAdapter()
-            if (adapter == null || !adapter.isEnabled) {
-                onWaitingBluetooth(false)
-                showToast("蓝牙未开启")
-                return@coroutineScope null
-            }
-            onWaitingBluetooth(false)
-        }
-        val activeAdapter = adapter
+        // 等待蓝牙：与一键轮询完全同一段逻辑（同一 waitForBluetooth / getPollWaitTime / 提示）
+        val adapter = awaitEnabledAdapter(onWaitingBluetooth) ?: return@coroutineScope null
 
         val validDoors = doors.filter { BluetoothAdapter.checkBluetoothAddress(it.mac) }
         if (validDoors.isEmpty()) return@coroutineScope null
@@ -497,34 +464,21 @@ object UnlockRepo {
                 val attemptStart = System.currentTimeMillis()
                 val outcome = withTimeoutOrNull(unlockTimeout) {
                     GattUnlockEngine(
-                        activeAdapter, door.mac, door.key,
+                        adapter, door.mac, door.key,
                         onEvent = { msg -> log("${door.name}: $msg") }
-                    ).run(
-                        connectTimeoutMs = unlockTimeout,
-                        unlockTimeoutMs = unlockTimeout
-                    )
+                    ).run(connectTimeoutMs = unlockTimeout, unlockTimeoutMs = unlockTimeout)
                 }
                 val success = outcome == ProbeOutcome.UNLOCKED
-                val elapsed = System.currentTimeMillis() - attemptStart
-                val resultText = when (outcome) {
-                    ProbeOutcome.UNLOCKED -> "开锁成功"
-                    null -> "开锁超时"
-                    ProbeOutcome.UNLOCK_FAILED -> "开锁失败"
-                    ProbeOutcome.NOT_CONNECTED -> "连接失败"
-                }
-                UnlockRecordManager.addRecord(
-                    doorName = door.name,
-                    success = success,
-                    durationMs = elapsed,
-                    result = resultText
-                )
+
+                record(door.name, outcome, System.currentTimeMillis() - attemptStart)
                 if (success) vibrateOnUnlockSuccess()
-                onDoorFinish(door, success, resultText)
-                door to success
+                onDoorFinish(door, success, outcome.resultText)
+
+                if (success) door else null
             }
         }.awaitAll()
 
-        results.firstOrNull { it.second }?.first
+        results.firstOrNull { it != null }
     }
 
     // ============================================================
@@ -532,15 +486,26 @@ object UnlockRepo {
     // ============================================================
 
     suspend fun waitForBluetooth(timeoutMs: Long): Boolean {
-        val startTime = System.currentTimeMillis()
-        while (System.currentTimeMillis() - startTime < timeoutMs) {
-            if (!kotlin.coroutines.coroutineContext.isActive) return false
-            val adapter = BluetoothAdapter.getDefaultAdapter()
-            if (adapter != null && adapter.isEnabled) return true
-            delay(200)
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (!currentCoroutineContext().isActive) return false
+            if (requireAdapter()?.isEnabled == true) return true
+            delay(BLUETOOTH_POLL_INTERVAL_MS)
         }
-        val adapter = BluetoothAdapter.getDefaultAdapter()
-        return adapter != null && adapter.isEnabled
+        return requireAdapter()?.isEnabled == true
+    }
+
+    // ============================================================
+    //  开锁结果落库
+    // ============================================================
+
+    private fun record(doorName: String, outcome: ProbeOutcome?, durationMs: Long) {
+        UnlockRecordManager.addRecord(
+            doorName = doorName,
+            success = outcome == ProbeOutcome.UNLOCKED,
+            durationMs = durationMs,
+            result = outcome.resultText
+        )
     }
 
     // ============================================================

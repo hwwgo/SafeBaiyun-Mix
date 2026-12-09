@@ -16,8 +16,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import cn.huacheng.safebaiyun.ShortcutActivity
@@ -28,24 +29,79 @@ import cn.huacheng.safebaiyun.util.UnlockMode
 import cn.huacheng.safebaiyun.util.ShortcutPin
 import cn.huacheng.safebaiyun.util.showToast
 
+/**
+ * 设置页的「草稿」。
+ *
+ * 把 15 个并列的 remember 状态收进一个不可变数据类：
+ *   · 修改一项 = `draft = draft.copy(x = v)`，不再需要手动维护 hasChanges；
+ *   · 是否改动 = 草稿与已保存值直接比较，改回原值会自动变回「未修改」。
+ * 默认值在构造时从 [ConfigManager] 读取，因此恢复默认 = 重置存储后重建草稿。
+ */
+private data class SettingsDraft(
+    val unlockTimeout: String = ConfigManager.getUnlockTimeout().toString(),
+    val pollInterval: String = ConfigManager.getPollInterval().toString(),
+    val resultDelay: String = ConfigManager.getResultDelay().toString(),
+    val resetDelay: String = ConfigManager.getResetDelay().toString(),
+    val autoPoll: Boolean = ConfigManager.getAutoPollOnStart(),
+    val autoScan: Boolean = ConfigManager.getAutoScanEnabled(),
+    val scanDuration: String = ConfigManager.getScanDuration().toString(),
+    val pollWaitTime: String = ConfigManager.getPollWaitTime().toString(),
+    val largeFont: Boolean = ConfigManager.isLargeFont(),
+    val unlockVibration: Boolean = ConfigManager.isUnlockVibrationEnabled(),
+    val vibrationDuration: String = ConfigManager.getUnlockVibrationDuration().toString(),
+    val unlockRecord: Boolean = ConfigManager.isUnlockRecordEnabled(),
+    val autoExit: Boolean = ConfigManager.isAutoExitEnabled(),
+    val unlockMode: UnlockMode = ConfigManager.getUnlockMode()
+)
+
+/** 草稿里所有数值项解析后的结果 */
+private data class SettingsNumbers(
+    val unlockTimeout: Long,
+    val pollInterval: Long,
+    val resultDelay: Long,
+    val resetDelay: Long,
+    val scanDuration: Long,
+    val pollWaitTime: Long,
+    val vibrationDuration: Long
+) {
+    /** 与原有校验规则完全一致 */
+    fun inValidRange(): Boolean =
+        unlockTimeout >= 1000 &&
+                pollInterval >= 50 &&
+                resultDelay >= 100 &&
+                resetDelay >= 100 &&
+                pollWaitTime >= 100 &&
+                scanDuration in 500..3000 &&
+                vibrationDuration in 1..5000
+}
+
+/** 解析失败（空串 / 非数字）返回 null，由调用方提示「请输入有效的数字」 */
+private fun SettingsDraft.toNumbers(): SettingsNumbers? {
+    val timeout = unlockTimeout.toLongOrNull() ?: return null
+    val interval = pollInterval.toLongOrNull() ?: return null
+    val result = resultDelay.toLongOrNull() ?: return null
+    val reset = resetDelay.toLongOrNull() ?: return null
+    val scan = scanDuration.toLongOrNull() ?: return null
+    val wait = pollWaitTime.toLongOrNull() ?: return null
+    val vibration = vibrationDuration.toLongOrNull() ?: return null
+
+    return SettingsNumbers(
+        unlockTimeout = timeout,
+        pollInterval = interval,
+        resultDelay = result,
+        resetDelay = reset,
+        scanDuration = scan,
+        pollWaitTime = wait,
+        vibrationDuration = vibration
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsView(navController: NavController) {
-    var unlockTimeout by remember { mutableStateOf(ConfigManager.getUnlockTimeout().toString()) }
-    var pollInterval by remember { mutableStateOf(ConfigManager.getPollInterval().toString()) }
-    var resultDelay by remember { mutableStateOf(ConfigManager.getResultDelay().toString()) }
-    var resetDelay by remember { mutableStateOf(ConfigManager.getResetDelay().toString()) }
-    var autoPoll by remember { mutableStateOf(ConfigManager.getAutoPollOnStart()) }
-    var autoScan by remember { mutableStateOf(ConfigManager.getAutoScanEnabled()) }
-    var scanDuration by remember { mutableStateOf(ConfigManager.getScanDuration().toString()) }
-    var pollWaitTime by remember { mutableStateOf(ConfigManager.getPollWaitTime().toString()) }
-    var largeFont by remember { mutableStateOf(ConfigManager.isLargeFont()) }
-    var unlockVibration by remember { mutableStateOf(ConfigManager.isUnlockVibrationEnabled()) }
-    var unlockVibrationDuration by remember { mutableStateOf(ConfigManager.getUnlockVibrationDuration().toString()) }
-    var unlockRecord by remember { mutableStateOf(ConfigManager.isUnlockRecordEnabled()) }
-    var autoExit by remember { mutableStateOf(ConfigManager.isAutoExitEnabled()) }
-    var unlockMode by remember { mutableStateOf(ConfigManager.getUnlockMode()) }
-    var hasChanges by remember { mutableStateOf(false) }
+    var draft by remember { mutableStateOf(SettingsDraft()) }
+    var savedDraft by remember { mutableStateOf(draft) }
+    val hasChanges = draft != savedDraft
 
     Box(
         modifier = Modifier
@@ -57,57 +113,39 @@ fun SettingsView(navController: NavController) {
                 hasChanges = hasChanges,
                 onBack = { navController.popBackStack() },
                 onSave = {
-                    try {
-                        val timeout = unlockTimeout.toLong()
-                        val interval = pollInterval.toLong()
-                        val result = resultDelay.toLong()
-                        val reset = resetDelay.toLong()
-                        val wait = pollWaitTime.toLong()
-                        val scan = scanDuration.toLong()
-                        val vibrationDuration = unlockVibrationDuration.toLong()
-                        if (timeout < 1000 || interval < 50 || result < 100 || reset < 100 || wait < 100 ||
-                            scan < 500 || scan > 3000 || vibrationDuration < 1 || vibrationDuration > 5000) {
-                            showToast("单次开锁超时不能小于1000ms，其它时间不能小于100ms，单门禁探测时间 500-3000ms，震动时长 1-5000ms")
-                            return@SettingsTopBar
-                        }
-                        ConfigManager.setUnlockTimeout(timeout)
-                        ConfigManager.setPollInterval(interval)
-                        ConfigManager.setResultDelay(result)
-                        ConfigManager.setResetDelay(reset)
-                        ConfigManager.setAutoPollOnStart(autoPoll)
-                        ConfigManager.setAutoScanEnabled(autoScan)
-                        ConfigManager.setScanDuration(scan)
-                        ConfigManager.setPollWaitTime(wait)
-                        ConfigManager.setLargeFont(largeFont)
-                        ConfigManager.setUnlockVibrationEnabled(unlockVibration)
-                        ConfigManager.setUnlockVibrationDuration(vibrationDuration)
-                        ConfigManager.setUnlockRecordEnabled(unlockRecord)
-                        ConfigManager.setAutoExitEnabled(autoExit)
-                        ConfigManager.setUnlockMode(unlockMode)
-                        hasChanges = false
-                        showToast("✅ 设置已保存，重启应用后生效")
-                    } catch (e: NumberFormatException) {
+                    val numbers = draft.toNumbers()
+                    if (numbers == null) {
                         showToast("请输入有效的数字")
+                        return@SettingsTopBar
                     }
+                    if (!numbers.inValidRange()) {
+                        showToast("单次开锁超时不能小于1000ms，其它时间不能小于100ms，单门禁探测时间 500-3000ms，震动时长 1-5000ms")
+                        return@SettingsTopBar
+                    }
+
+                    ConfigManager.setUnlockTimeout(numbers.unlockTimeout)
+                    ConfigManager.setPollInterval(numbers.pollInterval)
+                    ConfigManager.setResultDelay(numbers.resultDelay)
+                    ConfigManager.setResetDelay(numbers.resetDelay)
+                    ConfigManager.setPollWaitTime(numbers.pollWaitTime)
+                    ConfigManager.setScanDuration(numbers.scanDuration)
+                    ConfigManager.setUnlockVibrationDuration(numbers.vibrationDuration)
+                    ConfigManager.setAutoPollOnStart(draft.autoPoll)
+                    ConfigManager.setAutoScanEnabled(draft.autoScan)
+                    ConfigManager.setLargeFont(draft.largeFont)
+                    ConfigManager.setUnlockVibrationEnabled(draft.unlockVibration)
+                    ConfigManager.setUnlockRecordEnabled(draft.unlockRecord)
+                    ConfigManager.setAutoExitEnabled(draft.autoExit)
+                    ConfigManager.setUnlockMode(draft.unlockMode)
+
+                    savedDraft = draft
+                    showToast("✅ 设置已保存，重启应用后生效")
                 },
                 onRestore = {
+                    // 清空存储后重建草稿：所有 getter 都带默认值兜底，读到的即是默认值
                     ConfigManager.resetToDefaults()
-                    unlockTimeout = ConfigManager.getDefaultUnlockTimeout().toString()
-                    pollInterval = ConfigManager.getDefaultPollInterval().toString()
-                    resultDelay = ConfigManager.getDefaultResultDelay().toString()
-                    resetDelay = ConfigManager.getDefaultResetDelay().toString()
-                    autoPoll = ConfigManager.getDefaultAutoPoll()
-                    autoScan = ConfigManager.getDefaultAutoScanEnabled()
-                    scanDuration = ConfigManager.getDefaultScanDuration().toString()
-                    pollWaitTime = ConfigManager.getDefaultPollWaitTime().toString()
-                    largeFont = ConfigManager.getDefaultLargeFont()
-                    unlockVibration = ConfigManager.getDefaultUnlockVibrationEnabled()
-                    unlockVibrationDuration = ConfigManager.getDefaultUnlockVibrationDuration().toString()
-                    unlockRecord = ConfigManager.getDefaultUnlockRecordEnabled()
-                    autoExit = ConfigManager.getDefaultAutoExitEnabled()
-                    unlockMode = ConfigManager.getDefaultUnlockMode()
+                    draft = SettingsDraft().also { savedDraft = it }
                     ThemeModeState.resetToDefault()
-                    hasChanges = false
                     showToast("已恢复默认设置")
                 }
             )
@@ -129,19 +167,52 @@ fun SettingsView(navController: NavController) {
                 item(key = "info") { InfoCard() }
 
                 item(key = "theme") {
-                    ThemeModeCard(
-                        current = ThemeModeState.mode,
-                        onSelect = { ThemeModeState.select(it) }
+                    SegmentCard(
+                        icon = Icons.Default.Palette,
+                        title = "文字背景颜色",
+                        description = "选择背景的明暗风格，切换后立即生效",
+                        options = listOf(
+                            SegmentOption(
+                                icon = Icons.Default.BrightnessAuto,
+                                label = "跟随系统",
+                                selected = ThemeModeState.mode == ThemeMode.SYSTEM,
+                                onClick = { ThemeModeState.select(ThemeMode.SYSTEM) }
+                            ),
+                            SegmentOption(
+                                icon = Icons.Default.LightMode,
+                                label = "浅色",
+                                selected = ThemeModeState.mode == ThemeMode.LIGHT,
+                                onClick = { ThemeModeState.select(ThemeMode.LIGHT) }
+                            ),
+                            SegmentOption(
+                                icon = Icons.Default.DarkMode,
+                                label = "深色",
+                                selected = ThemeModeState.mode == ThemeMode.DARK,
+                                onClick = { ThemeModeState.select(ThemeMode.DARK) }
+                            )
+                        )
                     )
                 }
 
                 item(key = "unlock_mode") {
-                    UnlockModeCard(
-                        current = unlockMode,
-                        onSelect = {
-                            unlockMode = it
-                            hasChanges = true
-                        }
+                    SegmentCard(
+                        icon = Icons.Default.Bolt,
+                        title = "一键开锁模式",
+                        description = "轮询：逐个尝试门禁；并发：勾选的门禁同时尝试开锁",
+                        options = listOf(
+                            SegmentOption(
+                                icon = Icons.Default.Repeat,
+                                label = "轮询",
+                                selected = draft.unlockMode == UnlockMode.POLLING,
+                                onClick = { draft = draft.copy(unlockMode = UnlockMode.POLLING) }
+                            ),
+                            SegmentOption(
+                                icon = Icons.Default.Bolt,
+                                label = "并发",
+                                selected = draft.unlockMode == UnlockMode.CONCURRENT,
+                                onClick = { draft = draft.copy(unlockMode = UnlockMode.CONCURRENT) }
+                            )
+                        )
                     )
                 }
 
@@ -150,11 +221,8 @@ fun SettingsView(navController: NavController) {
                         icon = Icons.Default.FormatSize,
                         title = "大字体模式",
                         description = "放大界面文字，方便阅读",
-                        checked = largeFont,
-                        onCheckedChange = {
-                            largeFont = it
-                            hasChanges = true
-                        }
+                        checked = draft.largeFont,
+                        onCheckedChange = { draft = draft.copy(largeFont = it) }
                     )
                 }
 
@@ -163,11 +231,8 @@ fun SettingsView(navController: NavController) {
                         icon = Icons.Default.Vibration,
                         title = "开锁成功震动",
                         description = "开门成功后手机震动提示",
-                        checked = unlockVibration,
-                        onCheckedChange = {
-                            unlockVibration = it
-                            hasChanges = true
-                        }
+                        checked = draft.unlockVibration,
+                        onCheckedChange = { draft = draft.copy(unlockVibration = it) }
                     )
                 }
 
@@ -175,11 +240,8 @@ fun SettingsView(navController: NavController) {
                     ConfigItem(
                         label = "震动时长",
                         description = "开锁成功后手机震动的持续时间，关闭震动后此项不会生效",
-                        value = unlockVibrationDuration,
-                        onValueChange = {
-                            unlockVibrationDuration = it
-                            hasChanges = true
-                        },
+                        value = draft.vibrationDuration,
+                        onValueChange = { draft = draft.copy(vibrationDuration = it) },
                         defaultValue = ConfigManager.getDefaultUnlockVibrationDuration().toString(),
                         unit = "毫秒"
                     )
@@ -190,11 +252,8 @@ fun SettingsView(navController: NavController) {
                         icon = Icons.Default.History,
                         title = "开锁记录",
                         description = "记录开锁成功、失败、时间和耗时",
-                        checked = unlockRecord,
-                        onCheckedChange = {
-                            unlockRecord = it
-                            hasChanges = true
-                        }
+                        checked = draft.unlockRecord,
+                        onCheckedChange = { draft = draft.copy(unlockRecord = it) }
                     )
                 }
 
@@ -203,11 +262,8 @@ fun SettingsView(navController: NavController) {
                         icon = Icons.Default.ExitToApp,
                         title = "开锁成功后自动退出",
                         description = "解锁成功后自动关闭应用，从快捷方式或小部件开门时无需手动返回",
-                        checked = autoExit,
-                        onCheckedChange = {
-                            autoExit = it
-                            hasChanges = true
-                        }
+                        checked = draft.autoExit,
+                        onCheckedChange = { draft = draft.copy(autoExit = it) }
                     )
                 }
 
@@ -216,11 +272,8 @@ fun SettingsView(navController: NavController) {
                         icon = Icons.Default.Refresh,
                         title = "打开软件自动开锁",
                         description = "启动应用后自动执行一键开锁",
-                        checked = autoPoll,
-                        onCheckedChange = {
-                            autoPoll = it
-                            hasChanges = true
-                        }
+                        checked = draft.autoPoll,
+                        onCheckedChange = { draft = draft.copy(autoPoll = it) }
                     )
                 }
 
@@ -229,11 +282,8 @@ fun SettingsView(navController: NavController) {
                         icon = Icons.Default.BluetoothSearching,
                         title = "开锁前探测附近门禁",
                         description = "开锁前按顺序探测已勾选的门禁，命中后优先开锁",
-                        checked = autoScan,
-                        onCheckedChange = {
-                            autoScan = it
-                            hasChanges = true
-                        }
+                        checked = draft.autoScan,
+                        onCheckedChange = { draft = draft.copy(autoScan = it) }
                     )
                 }
 
@@ -241,11 +291,8 @@ fun SettingsView(navController: NavController) {
                     ConfigItem(
                         label = "单个门禁探测时长",
                         description = "开锁前探测每个门禁的最长时间，发现后立即尝试开锁",
-                        value = scanDuration,
-                        onValueChange = {
-                            scanDuration = it
-                            hasChanges = true
-                        },
+                        value = draft.scanDuration,
+                        onValueChange = { draft = draft.copy(scanDuration = it) },
                         defaultValue = ConfigManager.getDefaultScanDuration().toString(),
                         unit = "毫秒"
                     )
@@ -255,11 +302,8 @@ fun SettingsView(navController: NavController) {
                     ConfigItem(
                         label = "等待蓝牙连接时间",
                         description = "开锁时等待手机与门禁建立蓝牙连接的最长时间",
-                        value = pollWaitTime,
-                        onValueChange = {
-                            pollWaitTime = it
-                            hasChanges = true
-                        },
+                        value = draft.pollWaitTime,
+                        onValueChange = { draft = draft.copy(pollWaitTime = it) },
                         defaultValue = ConfigManager.getDefaultPollWaitTime().toString(),
                         unit = "毫秒"
                     )
@@ -269,11 +313,8 @@ fun SettingsView(navController: NavController) {
                     ConfigItem(
                         label = "单次开锁超时时间",
                         description = "一次开锁操作允许的最长时间，超时则判定失败",
-                        value = unlockTimeout,
-                        onValueChange = {
-                            unlockTimeout = it
-                            hasChanges = true
-                        },
+                        value = draft.unlockTimeout,
+                        onValueChange = { draft = draft.copy(unlockTimeout = it) },
                         defaultValue = ConfigManager.getDefaultUnlockTimeout().toString(),
                         unit = "毫秒"
                     )
@@ -283,11 +324,8 @@ fun SettingsView(navController: NavController) {
                     ConfigItem(
                         label = "门禁切换等待时间",
                         description = "探测或开锁时，切换到下一个门禁前等待的时间",
-                        value = pollInterval,
-                        onValueChange = {
-                            pollInterval = it
-                            hasChanges = true
-                        },
+                        value = draft.pollInterval,
+                        onValueChange = { draft = draft.copy(pollInterval = it) },
                         defaultValue = ConfigManager.getDefaultPollInterval().toString(),
                         unit = "毫秒"
                     )
@@ -297,11 +335,8 @@ fun SettingsView(navController: NavController) {
                     ConfigItem(
                         label = "开锁结果显示时间",
                         description = "开锁完成后，成功或失败状态显示的时间",
-                        value = resultDelay,
-                        onValueChange = {
-                            resultDelay = it
-                            hasChanges = true
-                        },
+                        value = draft.resultDelay,
+                        onValueChange = { draft = draft.copy(resultDelay = it) },
                         defaultValue = ConfigManager.getDefaultResultDelay().toString(),
                         unit = "毫秒"
                     )
@@ -311,11 +346,8 @@ fun SettingsView(navController: NavController) {
                     ConfigItem(
                         label = "状态恢复时间",
                         description = "显示开锁结果后，自动恢复到空闲状态的时间",
-                        value = resetDelay,
-                        onValueChange = {
-                            resetDelay = it
-                            hasChanges = true
-                        },
+                        value = draft.resetDelay,
+                        onValueChange = { draft = draft.copy(resetDelay = it) },
                         defaultValue = ConfigManager.getDefaultResetDelay().toString(),
                         unit = "毫秒"
                     )
@@ -415,120 +447,150 @@ private fun SettingsTopBar(
     )
 }
 
-@Composable
-private fun ShortcutCreatorCard() {
-    val context = LocalContext.current
-    val doors = remember { DataRepo.getDoors() }
+// ============================================================
+//  通用小组件：卡片容器 / 图标徽标 / 标题副标题
+//  设置页里每张卡片都是「徽标 + 标题 + 说明」的同一套排版，
+//  抽出来避免每个卡片重复写 Box + clip + background + Icon。
+// ============================================================
 
+@Composable
+private fun SettingsCard(content: @Composable ColumnScope.() -> Unit) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
+        Column(modifier = Modifier.padding(12.dp), content = content)
+    }
+}
+
+@Composable
+private fun IconBadge(
+    icon: ImageVector,
+    tint: Color,
+    badgeSize: Dp = 36.dp,
+    iconSize: Dp = 18.dp,
+    corner: Dp = 10.dp
+) {
+    Box(
+        modifier = Modifier
+            .size(badgeSize)
+            .clip(RoundedCornerShape(corner))
+            .background(tint.copy(alpha = 0.1f)),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(iconSize)
+        )
+    }
+}
+
+@Composable
+private fun CardTexts(title: String, description: String) {
+    Column {
+        Text(
+            text = title,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Text(
+            text = description,
+            fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun ShortcutCreatorCard() {
+    val context = LocalContext.current
+    val doors = remember { DataRepo.getDoors() }
+
+    SettingsCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconBadge(icon = Icons.Default.AddToHomeScreen, tint = ColorOSPrimary)
+            Spacer(modifier = Modifier.width(10.dp))
+            CardTexts(
+                title = "桌面快捷方式",
+                description = "在桌面创建快捷图标，一键直达开锁或指定门禁"
+            )
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Button(
+            onClick = {
+                ShortcutPin.pinShortcut(context, ShortcutActivity.ALL_DOORS_ID, "一键开锁")
+            },
+            modifier = Modifier.fillMaxWidth().height(40.dp),
+            shape = RoundedCornerShape(percent = 50),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = ColorOSPrimary,
+                contentColor = Color.White
+            ),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            Icon(Icons.Default.LockOpen, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("创建「一键开锁」快捷方式", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        }
+
+        if (doors.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                "为以下门禁创建快捷方式：",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            doors.forEach { door ->
+                Row(
                     modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(ColorOSPrimary.copy(alpha = 0.1f)),
-                    contentAlignment = Alignment.Center
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
-                        Icons.Default.AddToHomeScreen,
+                        Icons.Default.DoorFront,
                         contentDescription = null,
                         tint = ColorOSPrimary,
                         modifier = Modifier.size(18.dp)
                     )
-                }
-                Spacer(modifier = Modifier.width(10.dp))
-                Column {
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        "桌面快捷方式",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
+                        door.name,
+                        modifier = Modifier.weight(1f),
+                        fontSize = 14.sp,
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    Text(
-                        "在桌面创建快捷图标，一键直达开锁或指定门禁",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            Button(
-                onClick = {
-                    ShortcutPin.pinShortcut(context, ShortcutActivity.ALL_DOORS_ID, "一键开锁")
-                },
-                modifier = Modifier.fillMaxWidth().height(40.dp),
-                shape = RoundedCornerShape(percent = 50),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = ColorOSPrimary,
-                    contentColor = Color.White
-                ),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-            ) {
-                Icon(Icons.Default.LockOpen, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("创建「一键开锁」快捷方式", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-            }
-
-            if (doors.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(12.dp))
-                Text(
-                    "为以下门禁创建快捷方式：",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                doors.forEach { door ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    Button(
+                        onClick = {
+                            ShortcutPin.pinShortcut(context, door.id, door.name)
+                        },
+                        // 与门禁「开锁」按钮、主界面「一键开锁」按钮统一为 ColorOSPrimary（蓝紫）
+                        modifier = Modifier.height(36.dp),
+                        shape = RoundedCornerShape(percent = 50),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = ColorOSPrimary,
+                            contentColor = Color.White
+                        ),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                     ) {
-                        Icon(
-                            Icons.Default.DoorFront,
-                            contentDescription = null,
-                            tint = ColorOSPrimary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            door.name,
-                            modifier = Modifier.weight(1f),
-                            fontSize = 14.sp,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Button(
-                            onClick = {
-                                ShortcutPin.pinShortcut(context, door.id, door.name)
-                            },
-                            // 与门禁「开锁」按钮、主界面「一键开锁」按钮统一为 ColorOSPrimary（蓝紫）
-                            modifier = Modifier.height(36.dp),
-                            shape = RoundedCornerShape(percent = 50),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = ColorOSPrimary,
-                                contentColor = Color.White
-                            ),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
-                        ) {
-                            Text("创建", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                        }
+                        Text("创建", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                     }
                 }
-            } else {
-                Spacer(modifier = Modifier.height(12.dp))
-                Text(
-                    "暂无门禁，请先在「门禁管理」中添加。",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
+        } else {
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                "暂无门禁，请先在「门禁管理」中添加。",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }
@@ -593,17 +655,9 @@ private fun SettingsSwitchCard(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit
 ) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface
-        )
-    ) {
+    SettingsCard {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -611,36 +665,9 @@ private fun SettingsSwitchCard(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.weight(1f)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(ColorOSPrimary.copy(alpha = 0.1f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = ColorOSPrimary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-
+                IconBadge(icon = icon, tint = ColorOSPrimary)
                 Spacer(modifier = Modifier.width(10.dp))
-
-                Column {
-                    Text(
-                        text = title,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = description,
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                CardTexts(title = title, description = description)
             }
 
             Switch(
@@ -665,309 +692,124 @@ private fun ConfigItem(
     defaultValue: String,
     unit: String
 ) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface
-        )
-    ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(ColorOSSecondary.copy(alpha = 0.1f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Default.Timer,
-                        contentDescription = null,
-                        tint = ColorOSSecondary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-
-                Spacer(modifier = Modifier.width(10.dp))
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        label,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        description,
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedTextField(
-                    value = value,
-                    onValueChange = onValueChange,
-                    modifier = Modifier.weight(1f),
-                    singleLine = true,
-                    label = { Text("数值", fontSize = 12.sp) },
-                    trailingIcon = {
-                        Text(
-                            unit,
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                    textStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = ColorOSPrimary,
-                        focusedLabelColor = ColorOSPrimary,
-                        cursorColor = ColorOSPrimary
-                    )
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    "默认: $defaultValue",
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.outline
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ThemeModeCard(
-    current: ThemeMode,
-    onSelect: (ThemeMode) -> Unit
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(12.dp)
+    SettingsCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(ColorOSPrimary.copy(alpha = 0.1f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Palette,
-                        contentDescription = null,
-                        tint = ColorOSPrimary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
+            IconBadge(
+                icon = Icons.Default.Timer,
+                tint = ColorOSSecondary,
+                badgeSize = 32.dp,
+                iconSize = 16.dp,
+                corner = 8.dp
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                CardTexts(title = label, description = description)
+            }
+        }
 
-                Spacer(modifier = Modifier.width(10.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
-                Column {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedTextField(
+                value = value,
+                onValueChange = onValueChange,
+                modifier = Modifier.weight(1f),
+                singleLine = true,
+                label = { Text("数值", fontSize = 12.sp) },
+                trailingIcon = {
                     Text(
-                        text = "文字背景颜色",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "选择背景的明暗风格，切换后立即生效",
+                        unit,
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                }
-            }
+                },
+                shape = RoundedCornerShape(12.dp),
+                textStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = ColorOSPrimary,
+                    focusedLabelColor = ColorOSPrimary,
+                    cursorColor = ColorOSPrimary
+                )
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Text(
+                "默认: $defaultValue",
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.outline
+            )
+        }
+    }
+}
 
-            Spacer(modifier = Modifier.height(10.dp))
+// ============================================================
+//  分段选择卡片（主题 / 开锁模式共用）
+//  原来两张卡片 + 两个 Item 组件是几乎逐行相同的四份代码，这里合并为一份。
+// ============================================================
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                ThemeModeOption(
-                    icon = Icons.Default.BrightnessAuto,
-                    label = "跟随系统",
-                    selected = current == ThemeMode.SYSTEM,
-                    onClick = { onSelect(ThemeMode.SYSTEM) },
-                    modifier = Modifier.weight(1f)
-                )
-                ThemeModeOption(
-                    icon = Icons.Default.LightMode,
-                    label = "浅色",
-                    selected = current == ThemeMode.LIGHT,
-                    onClick = { onSelect(ThemeMode.LIGHT) },
-                    modifier = Modifier.weight(1f)
-                )
-                ThemeModeOption(
-                    icon = Icons.Default.DarkMode,
-                    label = "深色",
-                    selected = current == ThemeMode.DARK,
-                    onClick = { onSelect(ThemeMode.DARK) },
-                    modifier = Modifier.weight(1f)
-                )
+private data class SegmentOption(
+    val icon: ImageVector,
+    val label: String,
+    val selected: Boolean,
+    val onClick: () -> Unit
+)
+
+@Composable
+private fun SegmentCard(
+    icon: ImageVector,
+    title: String,
+    description: String,
+    options: List<SegmentOption>
+) {
+    SettingsCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconBadge(icon = icon, tint = ColorOSPrimary)
+            Spacer(modifier = Modifier.width(10.dp))
+            CardTexts(title = title, description = description)
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            options.forEach { option ->
+                SegmentItem(option = option, modifier = Modifier.weight(1f))
             }
         }
     }
 }
 
 @Composable
-private fun ThemeModeOption(
-    icon: ImageVector,
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val containerColor = if (selected) ColorOSPrimary else MaterialTheme.colorScheme.surfaceVariant
-    val contentColor = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+private fun SegmentItem(option: SegmentOption, modifier: Modifier = Modifier) {
+    val containerColor = if (option.selected) ColorOSPrimary else MaterialTheme.colorScheme.surfaceVariant
+    val contentColor = if (option.selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
 
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
             .background(containerColor)
-            .clickable(onClick = onClick)
+            .clickable(onClick = option.onClick)
             .padding(vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Icon(
-            imageVector = icon,
+            imageVector = option.icon,
             contentDescription = null,
             tint = contentColor,
             modifier = Modifier.size(20.dp)
         )
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-            text = label,
+            text = option.label,
             fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-            color = contentColor
-        )
-    }
-}
-
-/**
- * 一键开锁模式选择卡片。
- *
- * 轮询：原有逻辑，勾选的门禁一个挨着一个尝试；
- * 并发：勾选的门禁同时发起开锁尝试（如勾选两个则两个同时尝试）。
- * 首页大按钮文案会随此模式在「一键轮询」/「一键并发」之间切换。
- */
-@Composable
-private fun UnlockModeCard(
-    current: UnlockMode,
-    onSelect: (UnlockMode) -> Unit
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(12.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(ColorOSPrimary.copy(alpha = 0.1f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Bolt,
-                        contentDescription = null,
-                        tint = ColorOSPrimary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-
-                Spacer(modifier = Modifier.width(10.dp))
-
-                Column {
-                    Text(
-                        text = "一键开锁模式",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "轮询：逐个尝试门禁；并发：勾选的门禁同时尝试开锁",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                UnlockModeOption(
-                    icon = Icons.Default.Repeat,
-                    label = "轮询",
-                    selected = current == UnlockMode.POLLING,
-                    onClick = { onSelect(UnlockMode.POLLING) },
-                    modifier = Modifier.weight(1f)
-                )
-                UnlockModeOption(
-                    icon = Icons.Default.Bolt,
-                    label = "并发",
-                    selected = current == UnlockMode.CONCURRENT,
-                    onClick = { onSelect(UnlockMode.CONCURRENT) },
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun UnlockModeOption(
-    icon: ImageVector,
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val containerColor = if (selected) ColorOSPrimary else MaterialTheme.colorScheme.surfaceVariant
-    val contentColor = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
-
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(containerColor)
-            .clickable(onClick = onClick)
-            .padding(vertical = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = contentColor,
-            modifier = Modifier.size(20.dp)
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-            text = label,
-            fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+            fontWeight = if (option.selected) FontWeight.Medium else FontWeight.Normal,
             color = contentColor
         )
     }

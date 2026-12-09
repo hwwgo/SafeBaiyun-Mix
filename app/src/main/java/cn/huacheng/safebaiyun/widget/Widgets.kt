@@ -71,6 +71,20 @@ import java.util.concurrent.CopyOnWriteArrayList
 // ============================================================
 val doorIdKey = stringPreferencesKey("widget_door_id")
 
+/**
+ * 根据绑定 ID 解析部件上要显示的门禁名：
+ *   · 绑定「一键开锁」→ 显示「一键开锁」
+ *   · 绑定具体门禁    → 显示该门禁名
+ *   · 未绑定 / 找不到 → 回退到第一个门禁（兼容旧行为），仍为空显示「无门禁」
+ */
+private fun boundDoorName(boundDoorId: String?): String {
+    if (boundDoorId == ShortcutActivity.ALL_DOORS_ID) return "一键开锁"
+    val doors = DataRepo.getDoors()
+    return boundDoorId?.let { id -> doors.firstOrNull { it.id == id }?.name }
+        ?: doors.firstOrNull()?.name
+        ?: "无门禁"
+}
+
 // -------- 品牌色（深浅模式一致） --------
 val WidgetPrimary = ColorProvider(day = ColorOSPrimary, night = ColorOSPrimary)
 val WidgetOnPrimary = ColorProvider(day = Color.White, night = Color.White)
@@ -184,15 +198,7 @@ object MediumWidget : GlanceAppWidget() {
         provideContent {
             val prefs: Preferences = currentState()
             val boundDoorId = prefs[doorIdKey]
-
-            // 判断绑定的是：一键开锁 / 指定门禁 / 未绑定。
-            val displayName = when {
-                boundDoorId == ShortcutActivity.ALL_DOORS_ID -> "一键开锁"
-                else -> boundDoorId
-                    ?.let { doorId -> DataRepo.getDoors().find { it.id == doorId }?.name }
-                    ?: DataRepo.getDoors().firstOrNull()?.name
-                    ?: "无门禁"
-            }
+            val displayName = boundDoorName(boundDoorId)
 
             GlanceTheme {
                 WidgetContent(boundDoorId, displayName)
@@ -256,14 +262,7 @@ object LargeWidget : GlanceAppWidget() {
         provideContent {
             val prefs: Preferences = currentState()
             val boundDoorId = prefs[doorIdKey]
-
-            val displayName = when {
-                boundDoorId == ShortcutActivity.ALL_DOORS_ID -> "一键开锁"
-                else -> boundDoorId
-                    ?.let { doorId -> DataRepo.getDoors().find { it.id == doorId }?.name }
-                    ?: DataRepo.getDoors().firstOrNull()?.name
-                    ?: "无门禁"
-            }
+            val displayName = boundDoorName(boundDoorId)
 
             GlanceTheme {
                 WidgetContent(boundDoorId, displayName)
@@ -343,13 +342,13 @@ object ExtraLargeWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         provideContent {
             GlanceTheme {
-                WidgetContent(context)
+                WidgetContent()
             }
         }
     }
 
     @Composable
-    private fun WidgetContent(context: Context) {
+    private fun WidgetContent() {
         val doors = DataRepo.getDoors().take(3)
 
         Column(
@@ -369,7 +368,6 @@ object ExtraLargeWidget : GlanceAppWidget() {
             ) {
                 doors.forEach { door ->
                     DoorButton(
-                        context = context,
                         doorId = door.id,
                         name = door.name,
                         hasConfig = door.mac.isNotEmpty() && door.key.isNotEmpty()
@@ -397,7 +395,6 @@ object ExtraLargeWidget : GlanceAppWidget() {
 
     @Composable
     private fun DoorButton(
-        context: Context,
         doorId: String,
         name: String,
         hasConfig: Boolean

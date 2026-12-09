@@ -18,6 +18,8 @@ object ConfigManager {
 
     private lateinit var prefs: SharedPreferences
 
+    private const val PREFS_NAME = "app_config"
+
     private const val KEY_UNLOCK_TIMEOUT = "unlock_timeout"
     private const val KEY_POLL_INTERVAL = "poll_interval"
     private const val KEY_RESULT_DELAY = "result_delay"
@@ -52,106 +54,104 @@ object ConfigManager {
     private const val DEFAULT_UNLOCK_MODE = 0   // 0 = 轮询(UnlockMode.POLLING.ordinal)；1 = 并发
 
     fun init(context: Context) {
-        prefs = context.getSharedPreferences("app_config", Context.MODE_PRIVATE)
+        prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
+
+    // ---------- 读写辅助：同一套模板，避免每个配置项重复三行样板 ----------
+    private fun long(key: String, default: Long): Long = prefs.getLong(key, default)
+    private fun boolean(key: String, default: Boolean): Boolean = prefs.getBoolean(key, default)
+    private fun int(key: String, default: Int): Int = prefs.getInt(key, default)
+
+    private inline fun write(block: SharedPreferences.Editor.() -> Unit) {
+        val editor = prefs.edit()
+        editor.block()
+        editor.apply()
     }
 
     // ---------- 解锁超时 ----------
-    fun getUnlockTimeout(): Long = prefs.getLong(KEY_UNLOCK_TIMEOUT, DEFAULT_UNLOCK_TIMEOUT)
-    fun setUnlockTimeout(value: Long) = prefs.edit().putLong(KEY_UNLOCK_TIMEOUT, value).apply()
+    fun getUnlockTimeout(): Long = long(KEY_UNLOCK_TIMEOUT, DEFAULT_UNLOCK_TIMEOUT)
+    fun setUnlockTimeout(value: Long) = write { putLong(KEY_UNLOCK_TIMEOUT, value) }
     fun getDefaultUnlockTimeout(): Long = DEFAULT_UNLOCK_TIMEOUT
 
     // ---------- 门禁切换间隔（探测/轮询共用） ----------
-    fun getPollInterval(): Long = prefs.getLong(KEY_POLL_INTERVAL, DEFAULT_POLL_INTERVAL)
-    fun setPollInterval(value: Long) = prefs.edit().putLong(KEY_POLL_INTERVAL, value).apply()
+    fun getPollInterval(): Long = long(KEY_POLL_INTERVAL, DEFAULT_POLL_INTERVAL)
+    fun setPollInterval(value: Long) = write { putLong(KEY_POLL_INTERVAL, value) }
     fun getDefaultPollInterval(): Long = DEFAULT_POLL_INTERVAL
 
     // ---------- 结果展示延迟 ----------
-    fun getResultDelay(): Long = prefs.getLong(KEY_RESULT_DELAY, DEFAULT_RESULT_DELAY)
-    fun setResultDelay(value: Long) = prefs.edit().putLong(KEY_RESULT_DELAY, value).apply()
+    fun getResultDelay(): Long = long(KEY_RESULT_DELAY, DEFAULT_RESULT_DELAY)
+    fun setResultDelay(value: Long) = write { putLong(KEY_RESULT_DELAY, value) }
     fun getDefaultResultDelay(): Long = DEFAULT_RESULT_DELAY
 
     // ---------- 状态复位延迟 ----------
-    fun getResetDelay(): Long = prefs.getLong(KEY_RESET_DELAY, DEFAULT_RESET_DELAY)
-    fun setResetDelay(value: Long) = prefs.edit().putLong(KEY_RESET_DELAY, value).apply()
+    fun getResetDelay(): Long = long(KEY_RESET_DELAY, DEFAULT_RESET_DELAY)
+    fun setResetDelay(value: Long) = write { putLong(KEY_RESET_DELAY, value) }
     fun getDefaultResetDelay(): Long = DEFAULT_RESET_DELAY
 
     // ---------- 自动轮询 ----------
-    fun getAutoPollOnStart(): Boolean = prefs.getBoolean(KEY_AUTO_POLL, DEFAULT_AUTO_POLL)
-    fun setAutoPollOnStart(value: Boolean) = prefs.edit().putBoolean(KEY_AUTO_POLL, value).apply()
+    fun getAutoPollOnStart(): Boolean = boolean(KEY_AUTO_POLL, DEFAULT_AUTO_POLL)
+    fun setAutoPollOnStart(value: Boolean) = write { putBoolean(KEY_AUTO_POLL, value) }
     fun getDefaultAutoPoll(): Boolean = DEFAULT_AUTO_POLL
 
     // ---------- 自动扫描门禁 ----------
-    fun getAutoScanEnabled(): Boolean = prefs.getBoolean(KEY_AUTO_SCAN, DEFAULT_AUTO_SCAN)
-    fun setAutoScanEnabled(value: Boolean) = prefs.edit().putBoolean(KEY_AUTO_SCAN, value).apply()
+    fun getAutoScanEnabled(): Boolean = boolean(KEY_AUTO_SCAN, DEFAULT_AUTO_SCAN)
+    fun setAutoScanEnabled(value: Boolean) = write { putBoolean(KEY_AUTO_SCAN, value) }
     fun getDefaultAutoScanEnabled(): Boolean = DEFAULT_AUTO_SCAN
 
     // ---------- 单个门禁探测时长 ----------
-    fun getScanDuration(): Long = prefs.getLong(KEY_SCAN_DURATION, DEFAULT_SCAN_DURATION)
-    fun setScanDuration(value: Long) = prefs.edit().putLong(KEY_SCAN_DURATION, value).apply()
+    fun getScanDuration(): Long = long(KEY_SCAN_DURATION, DEFAULT_SCAN_DURATION)
+    fun setScanDuration(value: Long) = write { putLong(KEY_SCAN_DURATION, value) }
     fun getDefaultScanDuration(): Long = DEFAULT_SCAN_DURATION
 
     // ---------- 轮询等待时间 ----------
-    fun getPollWaitTime(): Long = prefs.getLong(KEY_POLL_WAIT_TIME, DEFAULT_POLL_WAIT_TIME)
-    fun setPollWaitTime(value: Long) = prefs.edit().putLong(KEY_POLL_WAIT_TIME, value).apply()
+    fun getPollWaitTime(): Long = long(KEY_POLL_WAIT_TIME, DEFAULT_POLL_WAIT_TIME)
+    fun setPollWaitTime(value: Long) = write { putLong(KEY_POLL_WAIT_TIME, value) }
     fun getDefaultPollWaitTime(): Long = DEFAULT_POLL_WAIT_TIME
 
     // ---------- 大字体模式 ----------
-    fun isLargeFont(): Boolean = prefs.getBoolean(KEY_LARGE_FONT, DEFAULT_LARGE_FONT)
-    fun setLargeFont(value: Boolean) = prefs.edit().putBoolean(KEY_LARGE_FONT, value).apply()
+    fun isLargeFont(): Boolean = boolean(KEY_LARGE_FONT, DEFAULT_LARGE_FONT)
+    fun setLargeFont(value: Boolean) = write { putBoolean(KEY_LARGE_FONT, value) }
     fun getDefaultLargeFont(): Boolean = DEFAULT_LARGE_FONT
 
     // ---------- 开锁成功震动 ----------
-    fun isUnlockVibrationEnabled(): Boolean = prefs.getBoolean(KEY_UNLOCK_VIBRATION, DEFAULT_UNLOCK_VIBRATION)
-    fun setUnlockVibrationEnabled(value: Boolean) = prefs.edit().putBoolean(KEY_UNLOCK_VIBRATION, value).apply()
+    fun isUnlockVibrationEnabled(): Boolean = boolean(KEY_UNLOCK_VIBRATION, DEFAULT_UNLOCK_VIBRATION)
+    fun setUnlockVibrationEnabled(value: Boolean) = write { putBoolean(KEY_UNLOCK_VIBRATION, value) }
     fun getDefaultUnlockVibrationEnabled(): Boolean = DEFAULT_UNLOCK_VIBRATION
 
-    fun getUnlockVibrationDuration(): Long = prefs.getLong(KEY_UNLOCK_VIBRATION_DURATION, DEFAULT_UNLOCK_VIBRATION_DURATION)
-    fun setUnlockVibrationDuration(value: Long) = prefs.edit().putLong(KEY_UNLOCK_VIBRATION_DURATION, value).apply()
+    fun getUnlockVibrationDuration(): Long = long(KEY_UNLOCK_VIBRATION_DURATION, DEFAULT_UNLOCK_VIBRATION_DURATION)
+    fun setUnlockVibrationDuration(value: Long) = write { putLong(KEY_UNLOCK_VIBRATION_DURATION, value) }
     fun getDefaultUnlockVibrationDuration(): Long = DEFAULT_UNLOCK_VIBRATION_DURATION
 
     // ---------- 开锁记录 ----------
-    fun isUnlockRecordEnabled(): Boolean = prefs.getBoolean(KEY_UNLOCK_RECORD, DEFAULT_UNLOCK_RECORD)
-    fun setUnlockRecordEnabled(value: Boolean) = prefs.edit().putBoolean(KEY_UNLOCK_RECORD, value).apply()
+    fun isUnlockRecordEnabled(): Boolean = boolean(KEY_UNLOCK_RECORD, DEFAULT_UNLOCK_RECORD)
+    fun setUnlockRecordEnabled(value: Boolean) = write { putBoolean(KEY_UNLOCK_RECORD, value) }
     fun getDefaultUnlockRecordEnabled(): Boolean = DEFAULT_UNLOCK_RECORD
 
     // ---------- 背景明暗模式（ThemeMode.ordinal：0=跟随系统 1=浅色 2=深色） ----------
-    fun getThemeMode(): Int = prefs.getInt(KEY_THEME_MODE, DEFAULT_THEME_MODE)
-    fun setThemeMode(value: Int) = prefs.edit().putInt(KEY_THEME_MODE, value).apply()
+    fun getThemeMode(): Int = int(KEY_THEME_MODE, DEFAULT_THEME_MODE)
+    fun setThemeMode(value: Int) = write { putInt(KEY_THEME_MODE, value) }
     fun getDefaultThemeMode(): Int = DEFAULT_THEME_MODE
 
     // ---------- 开锁成功后自动退出 ----------
-    fun isAutoExitEnabled(): Boolean = prefs.getBoolean(KEY_AUTO_EXIT, DEFAULT_AUTO_EXIT)
-    fun setAutoExitEnabled(value: Boolean) = prefs.edit().putBoolean(KEY_AUTO_EXIT, value).apply()
+    fun isAutoExitEnabled(): Boolean = boolean(KEY_AUTO_EXIT, DEFAULT_AUTO_EXIT)
+    fun setAutoExitEnabled(value: Boolean) = write { putBoolean(KEY_AUTO_EXIT, value) }
     fun getDefaultAutoExitEnabled(): Boolean = DEFAULT_AUTO_EXIT
 
     // ---------- 一键开锁模式（轮询 / 并发） ----------
     fun getUnlockMode(): UnlockMode =
-        if (prefs.getInt(KEY_UNLOCK_MODE, DEFAULT_UNLOCK_MODE) == UnlockMode.CONCURRENT.ordinal)
+        if (int(KEY_UNLOCK_MODE, DEFAULT_UNLOCK_MODE) == UnlockMode.CONCURRENT.ordinal) {
             UnlockMode.CONCURRENT
-        else
+        } else {
             UnlockMode.POLLING
+        }
 
-    fun setUnlockMode(mode: UnlockMode) = prefs.edit().putInt(KEY_UNLOCK_MODE, mode.ordinal).apply()
+    fun setUnlockMode(mode: UnlockMode) = write { putInt(KEY_UNLOCK_MODE, mode.ordinal) }
     fun getDefaultUnlockMode(): UnlockMode = UnlockMode.POLLING
 
     // ---------- 恢复默认 ----------
-    fun resetToDefaults() {
-        prefs.edit()
-            .putLong(KEY_UNLOCK_TIMEOUT, DEFAULT_UNLOCK_TIMEOUT)
-            .putLong(KEY_POLL_INTERVAL, DEFAULT_POLL_INTERVAL)
-            .putLong(KEY_RESULT_DELAY, DEFAULT_RESULT_DELAY)
-            .putLong(KEY_RESET_DELAY, DEFAULT_RESET_DELAY)
-            .putBoolean(KEY_AUTO_POLL, DEFAULT_AUTO_POLL)
-            .putBoolean(KEY_AUTO_SCAN, DEFAULT_AUTO_SCAN)
-            .putLong(KEY_SCAN_DURATION, DEFAULT_SCAN_DURATION)
-            .putLong(KEY_POLL_WAIT_TIME, DEFAULT_POLL_WAIT_TIME)
-            .putBoolean(KEY_LARGE_FONT, DEFAULT_LARGE_FONT)
-            .putBoolean(KEY_UNLOCK_VIBRATION, DEFAULT_UNLOCK_VIBRATION)
-            .putLong(KEY_UNLOCK_VIBRATION_DURATION, DEFAULT_UNLOCK_VIBRATION_DURATION)
-            .putBoolean(KEY_UNLOCK_RECORD, DEFAULT_UNLOCK_RECORD)
-            .putInt(KEY_THEME_MODE, DEFAULT_THEME_MODE)
-            .putBoolean(KEY_AUTO_EXIT, DEFAULT_AUTO_EXIT)
-            .putInt(KEY_UNLOCK_MODE, DEFAULT_UNLOCK_MODE)
-            .apply()
-    }
+    /**
+     * 直接清空存储：所有 get 方法都以 DEFAULT_* 作为兜底值，
+     * 清空后读到的即是默认值，无需逐项重写 15 个键。
+     */
+    fun resetToDefaults() = write { clear() }
 }

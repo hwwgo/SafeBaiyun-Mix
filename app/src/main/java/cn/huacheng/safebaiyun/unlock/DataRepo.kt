@@ -25,8 +25,26 @@ object DataRepo {
     }
     private val json = Json { ignoreUnknownKeys = true }
 
+    /**
+     * 门禁列表内存缓存。
+     *
+     * 门禁卡片、插件、主界面每次重组都会调用 [getDoors]，若每次都反序列化 JSON
+     * （首页刷新时一次点击可能触发多次）纯属浪费；写入都经过 [saveDoors]，
+     * 在那里同步更新缓存即可保证一致。
+     */
+    @Volatile
+    private var cachedDoors: List<DoorDevice>? = null
+
     // ---------- 多门禁管理 ----------
+    @Synchronized
     fun getDoors(): List<DoorDevice> {
+        cachedDoors?.let { return it }
+        val doors = loadDoors()
+        cachedDoors = doors
+        return doors
+    }
+
+    private fun loadDoors(): List<DoorDevice> {
         // 先尝试从新键读取
         val storedJson = preferences.getString("doors", null)
         if (storedJson != null) {
@@ -61,7 +79,9 @@ object DataRepo {
         return emptyList()
     }
 
+    @Synchronized
     fun saveDoors(doors: List<DoorDevice>) {
+        cachedDoors = doors
         val encoded = json.encodeToString(doors)
         preferences.edit {
             putString("doors", encoded)

@@ -10,6 +10,7 @@ import androidx.compose.animation.slideOut
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.unit.IntOffset
+import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -235,11 +236,8 @@ class MainActivity : ComponentActivity() {
             navController = nav,
             startDestination = "main",
         ) {
-            composable(
-                route = "main",
-                enterTransition = { slideIn { IntOffset(-it.width, 0) } },
-                exitTransition = { slideOut { IntOffset(-it.width, 0) } }
-            ) {
+            // 首页从左侧进，其余页面从右侧进；转场动画统一由 slidePage 处理
+            slidePage(route = "main", fromLeft = true) {
                 MainView(
                     navController = nav,
                     autoUnlockRequest = autoUnlockRequest,
@@ -247,56 +245,19 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
-            composable(
-                route = "manage_doors",
-                enterTransition = { slideIn { IntOffset(it.width, 0) } },
-                exitTransition = { slideOut { IntOffset(it.width, 0) } }
-            ) {
-                ManageDoorsView(
-                    navController = nav,
-                    onSaved = { }
-                )
+            slidePage(route = "manage_doors") {
+                ManageDoorsView(navController = nav, onSaved = { })
             }
 
-            composable(
-                route = "helper",
-                enterTransition = { slideIn { IntOffset(it.width, 0) } },
-                exitTransition = { slideOut { IntOffset(it.width, 0) } }
-            ) {
-                HelpView(nav)
-            }
+            slidePage(route = "helper") { HelpView(nav) }
 
-            composable(
-                route = "qr_export",
-                enterTransition = { slideIn { IntOffset(it.width, 0) } },
-                exitTransition = { slideOut { IntOffset(it.width, 0) } }
-            ) {
-                QRExportView(nav)
-            }
+            slidePage(route = "qr_export") { QRExportView(nav) }
 
-            composable(
-                route = "qr_import",
-                enterTransition = { slideIn { IntOffset(it.width, 0) } },
-                exitTransition = { slideOut { IntOffset(it.width, 0) } }
-            ) {
-                QRImportView(nav)
-            }
+            slidePage(route = "qr_import") { QRImportView(nav) }
 
-            composable(
-                route = "settings",
-                enterTransition = { slideIn { IntOffset(it.width, 0) } },
-                exitTransition = { slideOut { IntOffset(it.width, 0) } }
-            ) {
-                SettingsView(nav)
-            }
+            slidePage(route = "settings") { SettingsView(nav) }
 
-            composable(
-                route = "unlock_history",
-                enterTransition = { slideIn { IntOffset(it.width, 0) } },
-                exitTransition = { slideOut { IntOffset(it.width, 0) } }
-            ) {
-                UnlockHistoryView(nav)
-            }
+            slidePage(route = "unlock_history") { UnlockHistoryView(nav) }
         }
     }
 
@@ -316,5 +277,23 @@ class MainActivity : ComponentActivity() {
 
         /** 实例状态键：保存「尚未执行完」的开锁请求门禁 ID；无请求时**不写**该键 */
         private const val STATE_PENDING_DOOR_ID = "pending_unlock_door_id"
+    }
+}
+
+/**
+ * 统一的页面转场：默认从右侧滑入、向右滑出；[fromLeft] 为 true 时反向（首页使用），
+ * 与各页面原来逐条书写的 enter/exit 动画完全一致。
+ */
+private fun NavGraphBuilder.slidePage(
+    route: String,
+    fromLeft: Boolean = false,
+    content: @Composable () -> Unit
+) {
+    composable(
+        route = route,
+        enterTransition = { slideIn { IntOffset(if (fromLeft) -it.width else it.width, 0) } },
+        exitTransition = { slideOut { IntOffset(if (fromLeft) -it.width else it.width, 0) } }
+    ) {
+        content()
     }
 }

@@ -2,6 +2,7 @@ package cn.huacheng.safebaiyun.unlock
 
 import android.content.Context
 import android.content.SharedPreferences
+import cn.huacheng.safebaiyun.util.ConfigManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
@@ -40,12 +41,13 @@ object UnlockRecordManager {
         durationMs: Long,
         result: String
     ) {
-        if (!::prefs.isInitialized || !cn.huacheng.safebaiyun.util.ConfigManager.isUnlockRecordEnabled()) return
+        if (!::prefs.isInitialized || !ConfigManager.isUnlockRecordEnabled()) return
 
+        val now = System.currentTimeMillis()
         val record = UnlockRecord(
-            id = System.currentTimeMillis(),
+            id = now,
             doorName = doorName.ifBlank { "未知门禁" },
-            timestamp = System.currentTimeMillis(),
+            timestamp = now,
             success = success,
             durationMs = durationMs.coerceAtLeast(0L),
             result = result
